@@ -33,10 +33,14 @@
 
         // Top-level comments (/api/comment/list/) and replies
         // (/api/comment/list/reply/) share one shape: {comments: [...]}.
-        // The raw comment is kept; the Apify-style export mapping happens in the popup.
+        // Top-level comments may embed a reply preview in reply_comment; those
+        // replies are emitted too, so they survive even if the thread is never
+        // loaded. The raw comment is kept; the Apify-style export mapping
+        // happens in the popup.
         if (/\/api\/comment\/list\//.test(request.pathname)) {
             const videoId = request.searchParams.get('aweme_id') || request.searchParams.get('item_id');
             return (Array.isArray(data.comments) ? data.comments : [])
+                .flatMap(comment => [comment, ...(Array.isArray(comment && comment.reply_comment) ? comment.reply_comment : [])])
                 .filter(comment => comment && typeof comment === 'object' && comment.cid != null)
                 .map(comment => Object.assign({}, comment, {
                     id: String(comment.cid),
@@ -51,6 +55,9 @@
             items = scope['webapp.updated-items'];
         } else if (scope?.['webapp.video-detail']?.itemInfo?.itemStruct) {
             items = [scope['webapp.video-detail'].itemInfo.itemStruct];
+        } else if (data.itemInfo?.itemStruct) {
+            // /api/item/detail/, which the comment loader requests for the open video.
+            items = [data.itemInfo.itemStruct];
         } else if (data.ItemModule && typeof data.ItemModule === 'object') {
             items = Object.values(data.ItemModule);
         } else if (Array.isArray(data.itemList)) {

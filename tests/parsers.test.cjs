@@ -83,6 +83,19 @@ test('TikTok extracts comments and replies with raw fields and video ID', () => 
         'https://www.tiktok.com/api/comment/list/?aweme_id=700').length, 0);
 });
 
+test('TikTok emits replies embedded in a top-level comment and parses video detail', () => {
+    const module = load('tiktok');
+    const page = 'https://www.tiktok.com/@alice/video/700';
+    const result = module.callback(JSON.stringify({ comments: [
+        { cid: '1', aweme_id: '700', reply_comment: [{ cid: '2', reply_id: '1', aweme_id: '700' }, null] }
+    ] }), page, 'https://www.tiktok.com/api/comment/list/?aweme_id=700');
+    assert.deepEqual(Array.from(result, x => [x.id, x.reply_id || '0']), [['1', '0'], ['2', '1']]);
+
+    const detail = module.callback(JSON.stringify({ statusCode: 0, itemInfo: { itemStruct: { id: '700', desc: 'x' } } }),
+        page, 'https://www.tiktok.com/api/item/detail/?itemId=700');
+    assert.deepEqual(Array.from(detail, x => [x.id, x._tt_type]), [['700', 'video']]);
+});
+
 test('parsers reject other domains and TikTok preload responses', () => {
     const instagram = load('instagram');
     const tiktok = load('tiktok');
