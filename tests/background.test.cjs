@@ -21,17 +21,19 @@ function harness(options={}) {
     }
     class Dexie { constructor() { for(const name of ['items','nav','settings']) this[name]=tables[name]=table(name); }
         version(){return {stores(){}};} async transaction(...args){ return args.at(-1)(); } }
-    let filter, beforeRequestListener;
-    const downloads=[];
+    let filter, beforeRequestListener, messageListener;
+    const downloads=[], injected=[];
     const context={Dexie, console, navigator:{userAgent:'test'}, TextDecoder, URL,
         tidalStorage:{async save(row){downloads.push(row);return {download_status:'complete',local_files:[]};}},
-        browser:{tabs:{get:async()=>({url:'https://www.instagram.com/'}),onRemoved:{addListener(){}}},
+        browser:{tabs:{get:async()=>({url:options.tabUrl||'https://www.instagram.com/'}),onRemoved:{addListener(){}},
+                executeScript:async(tabId,details)=>{injected.push([tabId,details]);return [{state:'running'}];}},
+            runtime:{id:'self',onMessage:{addListener(callback){messageListener=callback;}}},
             webRequest:{onBeforeRequest:{addListener(callback){beforeRequestListener=callback;}},filterResponseData(){return filter={write(){},disconnect(){this.disconnected=true;}};}},
-            webNavigation:{onCommitted:{addListener(){}}}}};
+            webNavigation:{onCommitted:{addListener(){}},onHistoryStateUpdated:{addListener(){}}}}};
     context.window=context; vm.createContext(context);
     vm.runInContext(fs.readFileSync('js/zs-background.js','utf8'),context);
-    return {zs:context.zeeschuimer,tables,downloads,context,getFilter:()=>filter,
-        getBeforeRequestListener:()=>beforeRequestListener};
+    return {zs:context.zeeschuimer,tables,downloads,injected,context,getFilter:()=>filter,
+        getBeforeRequestListener:()=>beforeRequestListener,getMessageListener:()=>messageListener};
 }
 test('navigation index increments and ignores subframes',async()=>{
     const {zs,tables}=harness(); await zs.ready;
@@ -40,6 +42,7 @@ test('navigation index increments and ignores subframes',async()=>{
 });
 test('concurrent responses deduplicate IDs per platform without dropping later modules',async()=>{
     const {zs,tables,downloads}=harness();await zs.ready;
+    await zs.setCaptureSettings({options:{openVideoOnly:false}});
     zs.register_module('Instagram','instagram.com',()=>[{id:'123',_tt_type:'post'}]);
     zs.register_module('TikTok','tiktok.com',()=>[{id:'123',_tt_type:'video'}]);
     const parse=()=>zs.parse_request('{}','https://www.instagram.com/','https://www.instagram.com/graphql/query',2);
@@ -68,16 +71,19 @@ test('detail response enriches an existing row and queues another save',async()=
     assert.equal(tables.items.rows[0].data.video_versions.length,1);
 });
 
-test('capture settings default on except comments, merge partial updates, and survive restart',async()=>{
+test('capture settings default on, merge partial updates, and survive restart',async()=>{
     const first=harness();await first.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await first.zs.getCaptureSettings())), {
-        paused:false,modules:{stories:true,posts:true,reels:true,tiktok:true,comments:false}
+        paused:false,modules:{stories:true,posts:true,reels:true,tiktok:true,comments:true},
+        options:{openVideoOnly:true,autoLoadComments:true}
     });
-    await first.zs.setCaptureSettings({modules:{reels:false}});
+    await first.zs.setCaptureSettings({modules:{reels:false},options:{autoLoadComments:false}});
     const second=harness({tables:first.tables});await second.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await second.zs.getCaptureSettings())), {
-        paused:false,modules:{stories:true,posts:true,reels:false,tiktok:true,comments:false}
+        paused:false,modules:{stories:true,posts:true,reels:false,tiktok:true,comments:true},
+        options:{openVideoOnly:true,autoLoadComments:false}
     });
+    await assert.rejects(second.zs.setCaptureSettings({options:{unknown:true}}),/Invalid capture option setting/);
 });
 
 test('Instagram item switches filter parser results before storage and downloads',async()=>{
@@ -93,7 +99,7 @@ test('Instagram item switches filter parser results before storage and downloads
 
 test('fully disabled platforms skip parsing and downloads',async()=>{
     const {zs,tables,downloads}=harness();await zs.ready;
-    await zs.setCaptureSettings({modules:{tiktok:false}});
+    await zs.setCaptureSettings({modules:{tiktok:false,comments:false}});
     let calls=0;zs.register_module('TikTok','tiktok.com',()=>{calls++;return [{id:'1',_tt_type:'video'}];});
     await zs.parse_request('{}','https://www.tiktok.com/','https://www.tiktok.com/api/item/detail',2);
     assert.equal(calls,0);assert.equal(tables.items.rows.length,0);assert.equal(downloads.length,0);
@@ -110,7 +116,7 @@ test('capture is rechecked after an asynchronous duplicate lookup',async()=>{
     const lookupStarted=new Promise(resolve=>{reachedLookup=resolve;});
     const lookupReleased=new Promise(resolve=>{releaseLookup=resolve;});
     let blockItems=true;
-    const {zs,tables,downloads}=harness({beforeFirst:async name=>{
+    const {zs,tables,downloads}=harness({tabUrl:'https://www.tiktok.com/@a/video/1',beforeFirst:async name=>{
         if(name==='items' && blockItems){blockItems=false;reachedLookup();await lookupReleased;}
     }});await zs.ready;
     zs.register_module('TikTok','tiktok.com',()=>[{id:'1',_tt_type:'video'}]);
@@ -127,6 +133,7 @@ test('capture settings reject inherited module names',async()=>{
 
 test('pause and revision changes only allow future responses after resume',async()=>{
     const {zs,tables,getFilter}=harness();await zs.ready;
+    await zs.setCaptureSettings({options:{openVideoOnly:false}});
     zs.register_module('TikTok','tiktok.com',()=>[{id:'1',_tt_type:'video'}]);
     await zs.setCaptureSettings({paused:true});
     zs.listener({requestId:'paused',tabId:1,url:'https://www.tiktok.com/api/item/detail'});
@@ -145,6 +152,7 @@ test('pause and revision changes only allow future responses after resume',async
 
 test('comments switch gates TikTok comments independently and never downloads them',async()=>{
     const {zs,tables,downloads}=harness();await zs.ready;
+    await zs.setCaptureSettings({modules:{comments:false},options:{openVideoOnly:false}});
     let calls=0;
     zs.register_module('TikTok','tiktok.com',()=>{calls++;return [{id:'v1',_tt_type:'video'},{id:'c1',_tt_type:'comment'}];});
     const parse=()=>zs.parse_request('{}','https://www.tiktok.com/','https://www.tiktok.com/api/comment/list/',2);
@@ -157,4 +165,46 @@ test('comments switch gates TikTok comments independently and never downloads th
     assert.deepEqual(downloads.map(row=>row.item_id),['v1']);
     await zs.setCaptureSettings({modules:{comments:false}});
     await parse();assert.equal(calls,2);
+});
+
+test('open-video option keeps only the video in the address bar and its comments',async()=>{
+    const {zs,tables}=harness({tabUrl:'https://www.tiktok.com/@alice/video/700?lang=de'});await zs.ready;
+    zs.register_module('TikTok','tiktok.com',()=>[
+        {id:'700',_tt_type:'video'},{id:'701',_tt_type:'video'},
+        {id:'c1',_tt_type:'comment',aweme_id:'700'},{id:'c2',_tt_type:'comment',aweme_id:'701'}
+    ]);
+    await zs.parse_request('{}','','https://www.tiktok.com/api/related/item_list/',2);
+    assert.deepEqual(tables.items.rows.map(row=>row.item_id),['700','c1']);
+
+    const feed=harness({tabUrl:'https://www.tiktok.com/foryou'});await feed.zs.ready;
+    feed.zs.register_module('TikTok','tiktok.com',()=>[{id:'700',_tt_type:'video'}]);
+    await feed.zs.parse_request('{}','','https://www.tiktok.com/api/recommend/item_list/',2);
+    assert.equal(feed.tables.items.rows.length,0);
+});
+
+test('loader pages are captured directly and report how many items were stored',async()=>{
+    const {zs,tables,getMessageListener}=harness({tabUrl:'https://www.tiktok.com/@alice/video/700'});await zs.ready;
+    zs.register_module('TikTok','tiktok.com',body=>JSON.parse(body).comments.map(cid=>({id:cid,_tt_type:'comment',aweme_id:'700'})));
+    const tab={id:2,url:'https://www.tiktok.com/@alice/video/700'};
+    const send=(message,sender={id:'self',tab})=>getMessageListener()(message,sender);
+    const body=JSON.stringify({comments:['1','2']});
+    assert.equal(await send({type:'tidal-loader-page',url:'https://www.tiktok.com/api/comment/list/?aweme_id=700',body}),2);
+    // Already stored items still count as stored; nothing is duplicated.
+    assert.equal(await send({type:'tidal-loader-page',url:'https://www.tiktok.com/api/comment/list/?aweme_id=700',body}),2);
+    assert.equal(tables.items.rows.length,2);
+    assert.equal(await send({type:'tidal-loader-page',url:'https://example.com/api/comment/list/',body}),0);
+    assert.equal(send({type:'tidal-loader-page',url:'https://www.tiktok.com/api/comment/list/',body},{id:'other',tab}),undefined);
+});
+
+test('comment loader auto-starts once per opened video when enabled',async()=>{
+    const {zs,injected}=harness();await zs.ready;
+    const open=url=>zs.autoload_comments({tabId:3,frameId:0,url});
+    await open('https://www.tiktok.com/foryou');
+    await open('https://www.tiktok.com/@alice/video/700');
+    await open('https://www.tiktok.com/@alice/video/700?is_from_webapp=1');
+    assert.equal(injected.length,2);
+    assert.match(injected[1][1].code,/"action":"start"/);
+    await zs.setCaptureSettings({options:{autoLoadComments:false}});
+    await open('https://www.tiktok.com/@alice/video/701');
+    assert.equal(injected.length,2);
 });

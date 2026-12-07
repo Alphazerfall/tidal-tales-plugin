@@ -214,7 +214,9 @@ function toApifyComment(item, videoAuthors = {}) {
             const name = text.slice(extra.start, extra.end).replace(/^@/, '');
             return {id: asText(extra.user_id), name, profileUrl: `https://www.tiktok.com/@${name}`, secUid: extra.sec_uid || null};
         });
-    const sticker = c.sticker && typeof c.sticker === 'object' ? c.sticker : null;
+    // TikTok's web API names the sticker field cmt_sticker_struct.
+    const stickerSource = c.cmt_sticker_struct || c.sticker;
+    const sticker = stickerSource && typeof stickerSource === 'object' ? stickerSource : null;
     const createTime = c.create_time != null && Number.isFinite(Number(c.create_time)) ? Number(c.create_time) : null;
     return {
         cid: asText(c.cid),
@@ -237,7 +239,7 @@ function toApifyComment(item, videoAuthors = {}) {
         })),
         sticker: sticker && {
             id: sticker.id != null ? asText(sticker.id) : null, url: firstUrl(sticker.static_url),
-            animatedUrl: firstUrl(sticker.animate_url), width: sticker.width || null, height: sticker.height || null
+            animatedUrl: firstUrl(sticker.animated_url || sticker.animate_url), width: sticker.width || null, height: sticker.height || null
         },
         videoWebUrl,
         submittedVideoUrl: item.source_platform_url || null,
@@ -323,11 +325,13 @@ function renderCaptureSettings(settings) {
         'No new items are collected. Queued downloads still finish.' : active === 0 ?
         'Turn on a module to start collecting as you browse.' :
         'Choose what to collect. Changes save automatically.';
-    for (const [key, enabled] of Object.entries(settings.modules)) {
-        const input = document.getElementById(`capture-${key}`);
-        if (!input) continue;
-        input.checked = enabled;
-        input.disabled = savingSettings;
+    for (const [group, prefix] of [['modules', 'capture'], ['options', 'option']]) {
+        for (const [key, enabled] of Object.entries(settings[group] || {})) {
+            const input = document.getElementById(`${prefix}-${key}`);
+            if (!input) continue;
+            input.checked = enabled;
+            input.disabled = savingSettings;
+        }
     }
     renderLoader();
 }
@@ -450,17 +454,41 @@ function exportComments() {
     });
 }
 
-const VIDEO_PAGE = /^https:\/\/(?:www\.)?tiktok\.com\/@[^/]+\/video\/\d+/;
+const VIDEO_PAGE = /^https:\/\/(?:www\.)?tiktok\.com\/@[^/]+\/(?:video|photo)\/\d+/;
 let loaderTab = null;
 let loaderStatus = null;
 
 // The loader runs inside the TikTok tab, so it keeps going after the popup
-// closes; reopening the popup re-injects (a no-op) and reads its status.
-async function loaderCommand(message) {
-    await browser.tabs.executeScript(loaderTab.id, {file: '/content/comment-loader.js'});
-    const [status] = await browser.tabs.executeScript(loaderTab.id,
-        {code: `tidalCommentLoader.command(${JSON.stringify(message)})`});
-    return status;
+// closes; the background page injects it (a no-op if present) and relays.
+function loaderCommand(message) {
+    return browser.extension.getBackgroundPage().zeeschuimer.loader_command(loaderTab.id, message);
+}
+
+function formatDuration(ms) {
+    const seconds = Math.max(0, Math.round(ms / 1000));
+    const minutes = Math.floor(seconds / 60);
+    return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
+}
+
+// Two status lines: what was loaded (and saved), and how fast. "Saved" counts
+// items the database accepted, including the video itself and embedded
+// replies, so it can exceed the loaded count; far below it means a problem.
+function loaderSummary(status) {
+    if (!status || status.startedAt == null) return null;
+    const number = value => new Intl.NumberFormat().format(Number(value) || 0);
+    const loaded = (status.comments || 0) + (status.replies || 0);
+    const elapsed = Math.max(0, (status.endedAt || status.now || Date.now()) - status.startedAt);
+    const perMinute = elapsed > 0 ? loaded / (elapsed / 60000) : 0;
+    const mode = {api: 'Direct', scroll: 'Scrolling'}[status.mode] || 'Starting';
+    let counts = `${mode} · ${number(status.comments)} comments + ${number(status.replies)} replies`;
+    if (status.total) counts += ` of ~${number(status.total)}`;
+    if (status.mode === 'api') counts += ` · ${number(status.saved)} saved`;
+    let rate = `${formatDuration(elapsed)} · ${number(Math.round(perMinute))}/min · ${number(status.requests)} requests`;
+    if (status.retries) rate += ` · ${number(status.retries)} retries`;
+    if (status.state === 'running' && status.total > loaded && perMinute > 0) {
+        rate += ` · ~${formatDuration((status.total - loaded) / perMinute * 60000)} left`;
+    }
+    return {counts, rate};
 }
 
 function renderLoader() {
@@ -473,8 +501,14 @@ function renderLoader() {
     if (!loaderTab) status.textContent = 'Open a TikTok video page to load its comments.';
     else if (!running && !capturing) status.textContent = 'Turn on Comments capture (and resume capture) first.';
     else if (loaderStatus && loaderStatus.state !== 'idle') {
-        status.textContent = `${loaderStatus.comments} comments, ${loaderStatus.replies} replies loaded. ${loaderStatus.message}`;
+        status.textContent = [loaderStatus.message, loaderStatus.lastError].filter(Boolean).join(' ');
     } else status.textContent = 'Loads this video\'s comments so they are captured. Keep the tab open.';
+    const summary = loaderTab ? loaderSummary(loaderStatus) : null;
+    for (const [id, text] of [['loader-counts', summary && summary.counts], ['loader-rate', summary && summary.rate]]) {
+        const line = document.getElementById(id);
+        line.textContent = text || '';
+        line.hidden = !text;
+    }
 }
 
 async function refreshLoader() {
@@ -528,7 +562,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     for (const input of document.querySelectorAll('[data-module]')) {
         input.addEventListener('change', () => saveCaptureSettings({modules: {[input.dataset.module]: input.checked}}));
     }
+    for (const input of document.querySelectorAll('[data-option]')) {
+        input.addEventListener('change', () => saveCaptureSettings({options: {[input.dataset.option]: input.checked}}));
+    }
     await refreshStats();
-    const timer = window.setInterval(refreshStats, 3000);
+    // Frequent enough for a live rate display; each tick is one local query.
+    const timer = window.setInterval(refreshStats, 2000);
     window.addEventListener('unload', () => window.clearInterval(timer), {once: true});
 });

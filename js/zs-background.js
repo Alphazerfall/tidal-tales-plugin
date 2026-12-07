@@ -8,8 +8,12 @@ db.version(1).stores({
 window.zeeschuimer = {
     modules: {}, session: null, tab_url_map: {}, queue: Promise.resolve(), download_jobs: new Map(),
     capture_settings: null, capture_revision: 0, settings_queue: Promise.resolve(),
-    // Comments are opt-in: they are new and can add thousands of rows per video.
-    capture_defaults: {paused: false, modules: {stories: true, posts: true, reels: true, tiktok: true, comments: false}},
+    capture_defaults: {paused: false,
+        modules: {stories: true, posts: true, reels: true, tiktok: true, comments: true},
+        // TikTok options: capture only the video in the address bar (not feeds,
+        // suggestions or preloads), and start the comment loader when one opens.
+        options: {openVideoOnly: true, autoLoadComments: true}},
+    autoloaded: {},
     register_module(name, domain, callback) {
         this.modules[domain] = {name, callback};
     },
@@ -36,15 +40,20 @@ window.zeeschuimer = {
     validate_capture_settings(value) {
         const defaults = this.capture_defaults;
         const saved = value && typeof value === 'object' ? value : {};
-        const modules = saved.modules && typeof saved.modules === 'object' ? saved.modules : {};
+        const group = name => {
+            const stored = saved[name] && typeof saved[name] === 'object' ? saved[name] : {};
+            return Object.fromEntries(Object.entries(defaults[name]).map(([key, enabled]) =>
+                [key, typeof stored[key] === 'boolean' ? stored[key] : enabled]));
+        };
         return {
             paused: typeof saved.paused === 'boolean' ? saved.paused : defaults.paused,
-            modules: Object.fromEntries(Object.entries(defaults.modules).map(([name, enabled]) =>
-                [name, typeof modules[name] === 'boolean' ? modules[name] : enabled]))
+            modules: group('modules'),
+            options: group('options')
         };
     },
     capture_settings_snapshot() {
-        return {paused: this.capture_settings.paused, modules: {...this.capture_settings.modules}};
+        return {paused: this.capture_settings.paused, modules: {...this.capture_settings.modules},
+            options: {...this.capture_settings.options}};
     },
     async getCaptureSettings() {
         await this.ready;
@@ -55,17 +64,19 @@ window.zeeschuimer = {
         const update = async () => {
             if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new TypeError('Capture settings must be an object.');
             if ('paused' in patch && typeof patch.paused !== 'boolean') throw new TypeError('paused must be a boolean.');
-            if ('modules' in patch && (!patch.modules || typeof patch.modules !== 'object' || Array.isArray(patch.modules))) {
-                throw new TypeError('modules must be an object.');
-            }
-            const modulePatch = patch.modules || {};
-            for (const [name, enabled] of Object.entries(modulePatch)) {
-                if (!Object.prototype.hasOwnProperty.call(this.capture_defaults.modules, name) || typeof enabled !== 'boolean') {
-                    throw new TypeError(`Invalid capture module setting: ${name}`);
+            for (const group of ['modules', 'options']) {
+                if (group in patch && (!patch[group] || typeof patch[group] !== 'object' || Array.isArray(patch[group]))) {
+                    throw new TypeError(`${group} must be an object.`);
+                }
+                for (const [name, enabled] of Object.entries(patch[group] || {})) {
+                    if (!Object.prototype.hasOwnProperty.call(this.capture_defaults[group], name) || typeof enabled !== 'boolean') {
+                        throw new TypeError(`Invalid capture ${group === 'modules' ? 'module' : 'option'} setting: ${name}`);
+                    }
                 }
             }
             const next = {paused: 'paused' in patch ? patch.paused : this.capture_settings.paused,
-                modules: {...this.capture_settings.modules, ...modulePatch}};
+                modules: {...this.capture_settings.modules, ...patch.modules},
+                options: {...this.capture_settings.options, ...patch.options}};
             // Keep the working settings unchanged if persistence fails.
             await db.settings.put({key: 'capture-settings', value: next});
             this.capture_settings = next;
@@ -84,6 +95,14 @@ window.zeeschuimer = {
         } catch (_) { /* Ignore malformed request URLs. */ }
         return null;
     },
+    // The video or photo post shown on a TikTok item page, e.g. /@user/video/<id>.
+    tiktok_video_id(url) {
+        if (this.platform_for_url(url) !== 'tiktok.com') return null;
+        try {
+            const match = new URL(url).pathname.match(/^\/@[^/]+\/(?:video|photo)\/(\d+)/);
+            return match ? match[1] : null;
+        } catch (_) { return null; }
+    },
     platform_enabled(platform) {
         if (!this.capture_settings || this.capture_settings.paused) return false;
         if (platform === 'tiktok.com') return this.capture_settings.modules.tiktok || this.capture_settings.modules.comments;
@@ -92,10 +111,15 @@ window.zeeschuimer = {
         }
         return false;
     },
-    item_enabled(platform, item) {
+    item_enabled(platform, item, pageUrl) {
         if (!this.platform_enabled(platform)) return false;
         const kind = String(item && item._tt_type || '').toLowerCase();
-        if (platform === 'tiktok.com') return kind === 'comment' ? this.capture_settings.modules.comments : this.capture_settings.modules.tiktok;
+        if (platform === 'tiktok.com') {
+            const enabled = kind === 'comment' ? this.capture_settings.modules.comments : this.capture_settings.modules.tiktok;
+            if (!enabled || !this.capture_settings.options.openVideoOnly) return enabled;
+            const openId = this.tiktok_video_id(pageUrl);
+            return Boolean(openId) && String(kind === 'comment' ? item.aweme_id : item.id) === openId;
+        }
         if (kind === 'story') return this.capture_settings.modules.stories;
         if (kind === 'reel') return this.capture_settings.modules.reels;
         if (kind === 'post') return this.capture_settings.modules.posts;
@@ -140,8 +164,11 @@ window.zeeschuimer = {
         filter.onerror = () => { response = ''; };
         return {};
     },
+    // Returns how many parsed items are now in the database (new, updated or
+    // unchanged), so the comment loader can report what was actually kept.
     async parse_request(response, source_platform_url, source_url, tabId, captureRevision = this.capture_revision) {
-        if (captureRevision !== this.capture_revision || this.capture_settings.paused) return;
+        if (captureRevision !== this.capture_revision || this.capture_settings.paused) return 0;
+        let stored = 0;
         try { source_platform_url = (await browser.tabs.get(tabId)).url || source_platform_url; }
         catch (_) { /* A tab may close while its response is finishing. */ }
         source_platform_url = source_platform_url || source_url;
@@ -160,9 +187,10 @@ window.zeeschuimer = {
             try { items = await module.callback(response, source_platform_url, source_url); }
             catch (error) { console.error(`Unable to parse ${module.name}:`, error); continue; }
             for (const item of items || []) {
-                if (captureRevision !== this.capture_revision || !this.item_enabled(platform, item)) continue;
+                if (captureRevision !== this.capture_revision || !this.item_enabled(platform, item, source_platform_url)) continue;
                 const item_id = String(item.id || item.pk || '');
                 if (!item_id) continue;
+                stored++;
                 // Serialized response processing makes this check and insert atomic
                 // relative to other capture jobs, and scopes IDs by platform.
                 const existing = await db.items.where({item_id, nav_index})
@@ -175,7 +203,7 @@ window.zeeschuimer = {
                 }
                 if (existing && JSON.stringify(existing.data) === JSON.stringify(data)) continue;
                 // Settings may change while the duplicate lookup is awaiting IndexedDB.
-                if (captureRevision !== this.capture_revision || !this.item_enabled(platform, item)) continue;
+                if (captureRevision !== this.capture_revision || !this.item_enabled(platform, item, source_platform_url)) continue;
                 // Comments live only in the database and the comments export; a file
                 // per comment would flood the download queue.
                 const isComment = item._tt_type === 'comment';
@@ -195,6 +223,41 @@ window.zeeschuimer = {
                 job.finally(() => { if (this.download_jobs.get(row.id) === job) this.download_jobs.delete(row.id); });
             }
         }
+        return stored;
+    },
+    // Pages the comment loader fetched itself are handed over directly, so
+    // capture does not depend on webRequest seeing the loader's requests. Any
+    // copy the listener also sees is deduplicated by parse_request.
+    async capture_loader_page(message, tab) {
+        const url = String(message && message.url || '');
+        if (!tab || tab.id == null || this.platform_for_url(url) !== 'tiktok.com') return 0;
+        if (typeof message.body !== 'string' || message.body.length > 32 * 1024 * 1024) return 0;
+        await this.ready;
+        if (!this.platform_enabled('tiktok.com')) return 0;
+        return this.enqueue(() => this.parse_request(message.body, tab.url, url, tab.id));
+    },
+    // The loader runs inside the TikTok tab; injecting it again is a no-op
+    // that only returns its status.
+    async loader_command(tabId, message) {
+        await browser.tabs.executeScript(tabId, {file: '/content/comment-loader.js'});
+        const [status] = await browser.tabs.executeScript(tabId,
+            {code: `tidalCommentLoader.command(${JSON.stringify(message)})`});
+        return status;
+    },
+    async autoload_comments(details) {
+        if (details.frameId !== 0) return;
+        await this.ready;
+        const settings = this.capture_settings;
+        if (settings.paused || !settings.modules.comments || !settings.options.autoLoadComments) return;
+        const videoId = this.tiktok_video_id(details.url);
+        // TikTok can report one navigation more than once; start once per video.
+        if (!videoId || this.autoloaded[details.tabId] === videoId) return;
+        this.autoloaded[details.tabId] = videoId;
+        try { await this.loader_command(details.tabId, {action: 'start'}); }
+        catch (error) {
+            delete this.autoloaded[details.tabId];
+            console.error('Could not start the comment loader:', error);
+        }
     },
     async nav_handler(details) {
         if (typeof details === 'object' && details.frameId !== undefined && details.frameId !== 0) return;
@@ -213,5 +276,18 @@ browser.webRequest.onBeforeRequest.addListener(details => zeeschuimer.listener(d
 }, ['blocking']);
 browser.webNavigation.onCommitted.addListener(details => {
     zeeschuimer.enqueue(() => zeeschuimer.nav_handler(details)).catch(() => {});
+    // A full load (including a reload) is a fresh page without a loader.
+    if (details.frameId === 0) delete zeeschuimer.autoloaded[details.tabId];
+    zeeschuimer.autoload_comments(details);
 }, {url: [{hostSuffix: 'instagram.com'}, {hostSuffix: 'tiktok.com'}]});
-browser.tabs.onRemoved.addListener(tabId => { delete zeeschuimer.tab_url_map[tabId]; });
+// TikTok switches videos without reloading the page.
+browser.webNavigation.onHistoryStateUpdated.addListener(details => zeeschuimer.autoload_comments(details),
+    {url: [{hostSuffix: 'tiktok.com'}]});
+browser.runtime.onMessage.addListener((message, sender) => {
+    if (!message || message.type !== 'tidal-loader-page' || sender.id !== browser.runtime.id) return undefined;
+    return zeeschuimer.capture_loader_page(message, sender.tab);
+});
+browser.tabs.onRemoved.addListener(tabId => {
+    delete zeeschuimer.tab_url_map[tabId];
+    delete zeeschuimer.autoloaded[tabId];
+});

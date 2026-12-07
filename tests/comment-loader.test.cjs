@@ -17,7 +17,11 @@ function fakeEnv({total = 50, perScroll = 20, replies = 0} = {}) {
     const env = {comments: 0, replies: 0, expanded: 0, opened: 0, page: '/@a/video/1', rounds: 0,
         path: () => env.page,
         videoId: () => null,
-        fetchJson: async () => null,
+        fetchPage: async () => null,
+        delivered: [],
+        deliver: async (url, text) => { env.delivered.push(url); return (JSON.parse(text).comments || []).length; },
+        clock: 0,
+        now: () => (env.clock += 1000),
         apiDelay: () => 0,
         counts: () => ({comments: env.comments, replies: env.replies}),
         openComments: () => { env.opened++; },
@@ -35,18 +39,20 @@ function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50} 
     const env = fakeEnv();
     env.videoId = () => '700';
     env.requests = [];
-    env.fetchJson = async (path, params) => {
+    const page = (path, data) => ({url: path, text: JSON.stringify(data)});
+    env.fetchPage = async (path, params) => {
+        if (path === '/api/item/detail/') return page(path, {statusCode: 0, itemInfo: {itemStruct: {id: '700'}}});
         env.requests.push([path, params]);
         if (env.requests.length > failAfter) return null;
         const cursor = Number(params.cursor);
         if (path.endsWith('/reply/')) {
             const n = Math.min(pageSize, replies - cursor);
-            return {status_code: 0, comments: Array.from({length: n}, (_, i) => ({cid: `r${cursor + i}`})),
-                cursor: cursor + n, has_more: cursor + n < replies ? 1 : 0};
+            return page(path, {status_code: 0, comments: Array.from({length: n}, (_, i) => ({cid: `r${cursor + i}`})),
+                cursor: cursor + n, has_more: cursor + n < replies ? 1 : 0});
         }
         const n = Math.min(pageSize, total - cursor);
-        return {status_code: 0, cursor: cursor + n, has_more: cursor + n < total ? 1 : 0,
-            comments: Array.from({length: n}, (_, i) => ({cid: String(cursor + i), reply_comment_total: (cursor + i) % 3 ? 0 : replies}))};
+        return page(path, {status_code: 0, total: total + 40 * replies, cursor: cursor + n, has_more: cursor + n < total ? 1 : 0,
+            comments: Array.from({length: n}, (_, i) => ({cid: String(cursor + i), reply_comment_total: (cursor + i) % 3 ? 0 : replies}))});
     };
     return env;
 }
@@ -116,6 +122,23 @@ test('API mode pages through comments and replies until has_more ends', async ()
     const top = env.requests.filter(([path]) => !path.endsWith('/reply/'));
     assert.deepEqual(top.map(([, params]) => params.cursor), [0, 50, 100]);
     assert.equal(env.rounds, 0);
+    // Every page, including the video detail, is handed to the extension.
+    assert.equal(env.delivered[0], '/api/item/detail/');
+    assert.equal(env.delivered.length, env.requests.length + 1);
+    assert.deepEqual([status.saved, status.total, status.requests, status.retries], [120 + 40 * 60, 120 + 40 * 60, env.requests.length + 1, 0]);
+    assert.ok(status.endedAt > status.startedAt);
+});
+
+test('starting on another video in the same tab finishes the old run first', async () => {
+    const env = apiEnv({total: 1e9});
+    const loader = factory()(env);
+    loader.command({action: 'start', options: {includeReplies: false}});
+    await new Promise(resolve => setImmediate(resolve));
+    env.page = '/@a/video/2';
+    env.videoId = () => '2';
+    loader.command({action: 'start', options: {includeReplies: false, maxComments: 100}});
+    const status = await settle(loader);
+    assert.deepEqual([status.videoId, status.message], ['2', 'Reached the comment limit.']);
 });
 
 test('API mode respects the limit, skips replies, and stops on request', async () => {
@@ -153,7 +176,7 @@ test('API refusal at start falls back to scrolling; refusal mid-run stops with a
 
 test('API mode stops when the cursor does not advance', async () => {
     const env = apiEnv();
-    env.fetchJson = async () => ({status_code: 0, comments: [{cid: '1'}], cursor: 0, has_more: 1});
+    env.fetchPage = async () => ({url: 'x', text: JSON.stringify({status_code: 0, comments: [{cid: '1'}], cursor: 0, has_more: 1})});
     const loader = factory()(env);
     loader.command({action: 'start'});
     assert.equal((await settle(loader)).message, 'All comments loaded.');

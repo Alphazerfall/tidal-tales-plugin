@@ -15,7 +15,7 @@ function loadPopup(overrides = {}) {
         ...overrides
     };
     vm.createContext(context);
-    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport};`, context);
+    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary};`, context);
     return context.popupExports;
 }
 
@@ -175,4 +175,32 @@ test('comment export keeps the latest observation, links replies, and tolerates 
     assert.deepEqual(JSON.parse(JSON.stringify(result.map(c => [c.cid, c.diggCount, c.repliesToId]))), [['1', 9, null], ['2', null, '1']]);
     assert.equal(result[0].videoWebUrl, 'https://www.tiktok.com/@alice/video/700');
     assert.deepEqual([result[1].uid, result[1].createTime, result[1].createTimeISO], [null, null, null]);
+});
+
+test('exports TikTok stickers from cmt_sticker_struct', () => {
+    const {toApifyComment} = loadPopup();
+    const comment = toApifyComment({data:{_tt_type:'comment', cid:'1', text:'', cmt_sticker_struct:{
+        id:9, static_url:{url_list:['https://cdn.test/s.png']}, animated_url:{url_list:['https://cdn.test/s.gif']}
+    }}});
+    assert.deepEqual(JSON.parse(JSON.stringify(comment.sticker)),
+        {id:'9', url:'https://cdn.test/s.png', animatedUrl:'https://cdn.test/s.gif', width:null, height:null});
+});
+
+test('loader summary reports progress, rate, and remaining time', () => {
+    const {loaderSummary} = loadPopup();
+    assert.equal(loaderSummary(null), null);
+    const running = loaderSummary({state:'running', mode:'api', comments:300, replies:100, total:1300, saved:401,
+        requests:12, retries:1, startedAt:0, now:120000});
+    assert.equal(running.counts, 'Direct · 300 comments + 100 replies of ~1,300 · 401 saved');
+    assert.equal(running.rate, '2 min 0 s · 200/min · 12 requests · 1 retries · ~4 min 30 s left');
+    const done = loaderSummary({state:'done', mode:'scroll', comments:40, replies:0, requests:0, startedAt:0, endedAt:30000, now:90000});
+    assert.equal(done.counts, 'Scrolling · 40 comments + 0 replies');
+    assert.equal(done.rate, '30 s · 80/min · 0 requests');
+});
+
+test('option switches render from settings', () => {
+    const {popup,elements}=controlHarness();
+    popup.renderCaptureSettings({paused:false,modules:{...allModules},options:{openVideoOnly:true,autoLoadComments:false}});
+    assert.equal(elements.get('option-openVideoOnly').checked,true);
+    assert.equal(elements.get('option-autoLoadComments').checked,false);
 });

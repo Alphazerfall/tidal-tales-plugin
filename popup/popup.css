@@ -41,6 +41,7 @@ button:focus-visible, input:focus-visible, a:focus-visible, summary:focus-visibl
 .wide-button { width: 100%; margin-top: 8px; }
 .comment-loader { margin-top: 19px; }
 .comment-loader .hint { margin-bottom: 8px; }
+.loader-line { margin: 0 0 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .loader-options { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; }
 .loader-options input[type=number] { width: 72px; margin-left: 4px; font: inherit; padding: 3px 5px; border: 1px solid #c9d3d8; border-radius: 5px; }
 .storage-note { margin: 8px 0 0; font-size: 10px; }

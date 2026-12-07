@@ -43,11 +43,21 @@
                 <label for="capture-comments">Comments</label><span class="count" id="count-comments">0</span>
                 <input id="capture-comments" class="switch" type="checkbox" role="switch" data-module="comments" aria-label="Capture TikTok comments" disabled>
             </div>
+            <div class="module-row">
+                <label for="option-openVideoOnly">Only the open video <span class="muted inline-note">skip feeds &amp; suggestions</span></label>
+                <input id="option-openVideoOnly" class="switch" type="checkbox" role="switch" data-option="openVideoOnly" aria-label="Capture only the TikTok video that is open" disabled>
+            </div>
+            <div class="module-row">
+                <label for="option-autoLoadComments">Auto-load comments <span class="muted inline-note">when a video opens</span></label>
+                <input id="option-autoLoadComments" class="switch" type="checkbox" role="switch" data-option="autoLoadComments" aria-label="Load all comments automatically when a TikTok video opens" disabled>
+            </div>
         </section>
 
         <section class="comment-loader" aria-label="TikTok comment loader">
             <h2>Load all comments</h2>
             <p id="loader-status" class="hint" aria-live="polite">Open a TikTok video to load its comments.</p>
+            <p id="loader-counts" class="loader-line" hidden></p>
+            <p id="loader-rate" class="loader-line muted" hidden></p>
             <div class="loader-options">
                 <label>Max comments <input id="loader-max" type="number" min="0" step="1" placeholder="All"></label>
                 <label><input id="loader-replies" type="checkbox" checked> Include replies</label>
