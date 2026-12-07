@@ -68,15 +68,15 @@ test('detail response enriches an existing row and queues another save',async()=
     assert.equal(tables.items.rows[0].data.video_versions.length,1);
 });
 
-test('capture settings default on, merge partial updates, and survive restart',async()=>{
+test('capture settings default on except comments, merge partial updates, and survive restart',async()=>{
     const first=harness();await first.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await first.zs.getCaptureSettings())), {
-        paused:false,modules:{stories:true,posts:true,reels:true,tiktok:true}
+        paused:false,modules:{stories:true,posts:true,reels:true,tiktok:true,comments:false}
     });
     await first.zs.setCaptureSettings({modules:{reels:false}});
     const second=harness({tables:first.tables});await second.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await second.zs.getCaptureSettings())), {
-        paused:false,modules:{stories:true,posts:true,reels:false,tiktok:true}
+        paused:false,modules:{stories:true,posts:true,reels:false,tiktok:true,comments:false}
     });
 });
 
@@ -141,4 +141,20 @@ test('pause and revision changes only allow future responses after resume',async
     zs.listener({requestId:'fresh',tabId:1,url:'https://www.tiktok.com/api/item/detail'});
     const freshFilter=getFilter();freshFilter.ondata({data:new TextEncoder().encode('{}')});freshFilter.onstop();await zs.queue;
     assert.equal(tables.items.rows.length,1);
+});
+
+test('comments switch gates TikTok comments independently and never downloads them',async()=>{
+    const {zs,tables,downloads}=harness();await zs.ready;
+    let calls=0;
+    zs.register_module('TikTok','tiktok.com',()=>{calls++;return [{id:'v1',_tt_type:'video'},{id:'c1',_tt_type:'comment'}];});
+    const parse=()=>zs.parse_request('{}','https://www.tiktok.com/','https://www.tiktok.com/api/comment/list/',2);
+    await parse();
+    assert.deepEqual(tables.items.rows.map(row=>row.item_id),['v1']);
+    await zs.setCaptureSettings({modules:{tiktok:false,comments:true}});
+    await parse();
+    assert.deepEqual(tables.items.rows.map(row=>[row.item_id,row.download_status]),[['v1','complete'],['c1','not_applicable']]);
+    await Promise.all(zs.download_jobs.values());
+    assert.deepEqual(downloads.map(row=>row.item_id),['v1']);
+    await zs.setCaptureSettings({modules:{comments:false}});
+    await parse();assert.equal(calls,2);
 });

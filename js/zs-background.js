@@ -8,7 +8,8 @@ db.version(1).stores({
 window.zeeschuimer = {
     modules: {}, session: null, tab_url_map: {}, queue: Promise.resolve(), download_jobs: new Map(),
     capture_settings: null, capture_revision: 0, settings_queue: Promise.resolve(),
-    capture_defaults: {paused: false, modules: {stories: true, posts: true, reels: true, tiktok: true}},
+    // Comments are opt-in: they are new and can add thousands of rows per video.
+    capture_defaults: {paused: false, modules: {stories: true, posts: true, reels: true, tiktok: true, comments: false}},
     register_module(name, domain, callback) {
         this.modules[domain] = {name, callback};
     },
@@ -85,7 +86,7 @@ window.zeeschuimer = {
     },
     platform_enabled(platform) {
         if (!this.capture_settings || this.capture_settings.paused) return false;
-        if (platform === 'tiktok.com') return this.capture_settings.modules.tiktok;
+        if (platform === 'tiktok.com') return this.capture_settings.modules.tiktok || this.capture_settings.modules.comments;
         if (platform === 'instagram.com') {
             return this.capture_settings.modules.stories || this.capture_settings.modules.posts || this.capture_settings.modules.reels;
         }
@@ -93,8 +94,8 @@ window.zeeschuimer = {
     },
     item_enabled(platform, item) {
         if (!this.platform_enabled(platform)) return false;
-        if (platform === 'tiktok.com') return this.capture_settings.modules.tiktok;
         const kind = String(item && item._tt_type || '').toLowerCase();
+        if (platform === 'tiktok.com') return kind === 'comment' ? this.capture_settings.modules.comments : this.capture_settings.modules.tiktok;
         if (kind === 'story') return this.capture_settings.modules.stories;
         if (kind === 'reel') return this.capture_settings.modules.reels;
         if (kind === 'post') return this.capture_settings.modules.posts;
@@ -175,11 +176,16 @@ window.zeeschuimer = {
                 if (existing && JSON.stringify(existing.data) === JSON.stringify(data)) continue;
                 // Settings may change while the duplicate lookup is awaiting IndexedDB.
                 if (captureRevision !== this.capture_revision || !this.item_enabled(platform, item)) continue;
+                // Comments live only in the database and the comments export; a file
+                // per comment would flood the download queue.
+                const isComment = item._tt_type === 'comment';
                 const row = {nav_index, item_id, timestamp_collected: Date.now(),
                     source_platform: platform, source_platform_url, source_url,
-                    user_agent: navigator.userAgent, data, download_status: 'pending', local_files: []};
+                    user_agent: navigator.userAgent, data,
+                    download_status: isComment ? 'not_applicable' : 'pending', local_files: []};
                 if (existing) { row.id = existing.id; await db.items.update(row.id, row); }
                 else row.id = await db.items.add(row);
+                if (isComment) continue;
                 // Downloads have a separate bounded queue and cannot block capture.
                 const previous = this.download_jobs.get(row.id) || Promise.resolve();
                 const job = previous.then(() => tidalStorage.save(row)).then(result => db.items.update(row.id, result))
