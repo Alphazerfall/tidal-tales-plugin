@@ -1,8 +1,8 @@
 {
-  "description": "Collect Instagram Stories, Reels and posts and TikTok videos while browsing, saving metadata and media locally.",
+  "description": "Collect Instagram Stories, Reels and posts and TikTok videos and comments while browsing, saving metadata and media locally.",
   "manifest_version": 2,
   "name": "Tidal Tales Plugin",
-  "version": "2.1.0",
+  "version": "2.2.0",
   "homepage_url": "https://tidaltal.es",
   "icons": {
     "48": "images/logo-blue-48.png",

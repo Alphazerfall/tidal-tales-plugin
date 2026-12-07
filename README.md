@@ -5,7 +5,7 @@
 
 <p align="center"><img alt="A screenshot of Tidal Tales Plugin Pop Up" width="50%" src="images/example_screenshot.png"></p>
 
-The Tidal Tales Plugin is a modified version of the original [Zeeschuimer project](https://github.com/digitalmethodsinitiative/zeeschuimer) designed to capture Instagram Stories, posts, Reels, and TikTok videos. The project is based on the research and work done by Stijn Peeters for the [Digital Methods Initiative](https://digitalmethods.net).
+The Tidal Tales Plugin is a modified version of the original [Zeeschuimer project](https://github.com/digitalmethodsinitiative/zeeschuimer) designed to capture Instagram Stories, posts, Reels, TikTok videos, and TikTok comments. The project is based on the research and work done by Stijn Peeters for the [Digital Methods Initiative](https://digitalmethods.net).
 
 ## Usage
 
@@ -22,7 +22,15 @@ Once the plugin is installed, browse Instagram Stories, posts or Reels, or TikTo
 
 The popup has independent switches for Instagram Stories, posts/carousels, Reels, and TikTok videos/photo posts. All start enabled to preserve existing behavior, and your choices are saved across extension reloads and browser restarts. **Pause all** stops new capture without changing those choices; **Resume capture** restores them. Queued downloads continue after pausing or disabling a module. Reload a social-media page after resuming if its content was already loaded while capture was off.
 
-Each switch shows its collected record count, including records captured before it was turned off. The collection summary distinguishes completed downloads, pending records, and records needing attention. **Export CSV** always exports the whole collection, including disabled modules. **Manage collection → Clear metadata** removes database records after confirmation, while preserving downloaded files and capture preferences.
+Each switch shows its collected record count, including records captured before it was turned off. The collection summary distinguishes completed downloads, pending records, and records needing attention. **Export CSV** exports every post, Story, Reel, and video in the collection, including those from disabled modules. Comments are exported separately (see below). **Manage collection → Clear metadata** removes database records after confirmation, while preserving downloaded files and capture preferences.
+
+### TikTok comments
+
+The **Comments** switch under TikTok is off by default. When it is on, every TikTok comment and reply that your browser loads is recorded, whether you scroll the comments yourself or use the loader.
+
+To collect all comments of a video, open the video's own page (`tiktok.com/@user/video/…`), open the popup, and click **Load all comments**. The loader scrolls the comment list and expands reply threads at a human pace (about one step every 1–2 seconds), so TikTok's page sends its own requests and the plugin captures the responses. Optionally set **Max comments** (top-level comments, approximate) or untick **Include replies**. Loading continues if the popup closes; keep the tab open and visible, and press **Stop loading** to end early. It stops by itself when no new comments appear for several steps, when the limit is reached, or when you leave the page. A stall can also mean TikTok is showing a captcha or rate-limiting the session; solve it and start again. Expect several minutes for videos with thousands of comments. The loader depends on TikTok's page markup and may need updating when TikTok changes it; the selectors are kept together at the top of `content/comment-loader.js`.
+
+**Export comments (JSON)** saves `tidaltales_comments_<timestamp>.json`, an array with one record per comment in the dataset format of Apify's [TikTok Comments Scraper](https://apify.com/clockworks/tiktok-comments-scraper) (`cid`, `text`, `createTime`, `createTimeISO`, `diggCount`, `replyCommentTotal`, `uid`, `uniqueId`, `repliesToId`, `avatarThumbnail`, `likedByAuthor`, `pinnedByAuthor`, `mentions`, `detailedMentions`, `images`, `sticker`, `videoWebUrl`, `submittedVideoUrl`, `input`). Replies have `repliesToId` set to their parent comment. `submittedVideoUrl` and `input` are the page the comment was captured on. If a comment was seen more than once, the most recent observation is exported. Comments are not written as individual files and are not part of the CSV export; avatar and image URLs are signed and expire.
 
 ## Local files and capture limitations
 
@@ -53,7 +61,7 @@ Run the dependency-free regression suite with Node.js:
 node --test tests/*.test.cjs
 ```
 
-These tests use synthetic platform responses and browser API mocks. They cover parser formats, local download outcomes, capture deduplication, navigation, and CSV handling; they do not replace checking live logged-in Instagram and TikTok in Firefox.
+These tests use synthetic platform responses and browser API mocks. They cover parser formats, local download outcomes, capture deduplication, navigation, CSV and comment export, and the comment loader's control loop; they do not replace checking live logged-in Instagram and TikTok in Firefox. In particular, the comment loader's page selectors can only be verified on a live TikTok video page.
 
 ## Original Zeeschuimer
 
