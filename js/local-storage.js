@@ -1,6 +1,9 @@
 (function (root) {
     "use strict";
 
+    // Separate from the original plugin's "tidaltales" folder so both
+    // versions can be installed and capture at the same time.
+    const ROOT = "tidaltales-comments";
     const downloads = new Map();
     let queue = Promise.resolve();
 
@@ -73,7 +76,7 @@
         );
         const id = segment(data.pk || data.id || data.aweme_id || data.awemeId || data.code, "unknown");
         const story = platform === "instagram" && isStory(row || {}, data);
-        const base = story ? `tidaltales/${username}/${id}` : `tidaltales/${platform}/${username}/${id}`;
+        const base = story ? `${ROOT}/${username}/${id}` : `${ROOT}/${platform}/${username}/${id}`;
         const result = [{ filename: `${base}.json`, type: "metadata", data: data }];
 
         if (platform === "instagram") {

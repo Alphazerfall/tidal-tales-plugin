@@ -32,9 +32,9 @@ test('plans Instagram carousel media with safe, stable paths', () => {
         ]
     }});
     assert.deepEqual(Array.from(files, f => f.filename), [
-        'tidaltales/instagram/_alice_bob/12_.._34.json',
-        'tidaltales/instagram/_alice_bob/12_.._34_1.jpg',
-        'tidaltales/instagram/_alice_bob/12_.._34_2.mp4'
+        'tidaltales-comments/instagram/_alice_bob/12_.._34.json',
+        'tidaltales-comments/instagram/_alice_bob/12_.._34_1.jpg',
+        'tidaltales-comments/instagram/_alice_bob/12_.._34_2.mp4'
     ]);
 });
 
@@ -43,7 +43,7 @@ test('preserves the legacy story directory and plans both metadata and media', (
     const files = storage.plan({ source_platform: 'instagram.com', data: {
         pk: '99', expiring_at: 1, user: { username: 'alice' }, video_versions: [{ url: 'https://cdn.test/v.mp4' }]
     }});
-    assert.deepEqual(Array.from(files, f => f.filename), ['tidaltales/alice/99.json', 'tidaltales/alice/99.mp4']);
+    assert.deepEqual(Array.from(files, f => f.filename), ['tidaltales-comments/alice/99.json', 'tidaltales-comments/alice/99.mp4']);
 });
 
 test('uses parser story marker for the legacy story directory', () => {
@@ -52,7 +52,7 @@ test('uses parser story marker for the legacy story directory', () => {
         pk: '100', _tt_type: 'story', user: { username: 'alice' },
         image_versions2: { candidates: [{ url: 'https://cdn.test/i.jpg' }] }
     }});
-    assert.equal(files[0].filename, 'tidaltales/alice/100.json');
+    assert.equal(files[0].filename, 'tidaltales-comments/alice/100.json');
 });
 
 test('understands TikTok address objects and image posts', () => {
@@ -63,9 +63,9 @@ test('understands TikTok address objects and image posts', () => {
         imagePost: { images: [{ displayImage: { urlList: ['https://cdn.test/image.webp'] } }] }
     }});
     assert.deepEqual(Array.from(files, f => f.filename), [
-        'tidaltales/tiktok/creator/42.json',
-        'tidaltales/tiktok/creator/42.mp4',
-        'tidaltales/tiktok/creator/42_1.webp'
+        'tidaltales-comments/tiktok/creator/42.json',
+        'tidaltales-comments/tiktok/creator/42.mp4',
+        'tidaltales-comments/tiktok/creator/42_1.webp'
     ]);
 });
 
@@ -78,10 +78,10 @@ test('supports Graph sidecars, owners, resources, and video thumbnails', () => {
         ] }
     }});
     assert.deepEqual(Array.from(files, f => f.filename), [
-        'tidaltales/instagram/graph-user/abc.json',
-        'tidaltales/instagram/graph-user/abc_1.jpg',
-        'tidaltales/instagram/graph-user/abc_2.mp4',
-        'tidaltales/instagram/graph-user/abc_2.jpg'
+        'tidaltales-comments/instagram/graph-user/abc.json',
+        'tidaltales-comments/instagram/graph-user/abc_1.jpg',
+        'tidaltales-comments/instagram/graph-user/abc_2.mp4',
+        'tidaltales-comments/instagram/graph-user/abc_2.jpg'
     ]);
 });
 
@@ -164,8 +164,8 @@ test('refreshes metadata while deduplicating already-saved media', async () => {
     await storage.save(row);
     await storage.save(row);
     assert.deepEqual(started, [
-        'tidaltales/instagram/a/10.json',
-        'tidaltales/instagram/a/10.json'
+        'tidaltales-comments/instagram/a/10.json',
+        'tidaltales-comments/instagram/a/10.json'
     ]);
 });
 

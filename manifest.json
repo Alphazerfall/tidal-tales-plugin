@@ -1,17 +1,17 @@
 {
-  "description": "Collect Instagram Stories, Reels and posts and TikTok videos and comments while browsing, saving metadata and media locally.",
+  "description": "Tidal Tales variant that also collects TikTok comments. Installs alongside the original Tidal Tales Plugin and saves to its own folder.",
   "manifest_version": 2,
-  "name": "Tidal Tales Plugin",
+  "name": "Tidal Tales Comments",
   "version": "2.2.0",
   "homepage_url": "https://tidaltal.es",
   "icons": {
-    "48": "images/logo-blue-48.png",
-    "64": "images/logo-blue-64.png",
-    "96": "images/logo-blue-96.png"
+    "48": "images/logo-comments-48.png",
+    "64": "images/logo-comments-64.png",
+    "96": "images/logo-comments-96.png"
   },
   "browser_action": {
     "default_popup": "popup/popup.html",
-    "default_icon": "images/logo-blue-64.png"
+    "default_icon": "images/logo-comments-64.png"
   },
   "permissions": [
     "webRequest",
@@ -37,7 +37,7 @@
   },
   "browser_specific_settings": {
     "gecko": {
-      "id": "{07185422-e07b-4cc3-9c64-8e1802260232}"
+      "id": "{7be8ddc3-1ab3-4912-ba13-c07281d53c98}"
     }
   }
 }

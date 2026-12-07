@@ -436,7 +436,7 @@ function exportDatabaseToCSV() {
             CSV_HEADERS.map(escapeCSV).join(','),
             ...rows.map(row => CSV_HEADERS.map(header => escapeCSV(row[header])).join(','))
         ].join('\r\n');
-        saveFile(`\uFEFF${csv}`, 'text/csv;charset=utf-8', 'tidaltales_export', 'csv');
+        saveFile(`\uFEFF${csv}`, 'text/csv;charset=utf-8', 'tidaltales-comments_export', 'csv');
         return `Exported ${items.length} record${items.length === 1 ? '' : 's'}.`;
     });
 }
@@ -445,7 +445,7 @@ function exportComments() {
     return runExport('export-comments', items => {
         const comments = commentsForExport(items);
         if (!comments.length) throw new Error('There are no collected comments to export.');
-        saveFile(JSON.stringify(comments, null, 2), 'application/json', 'tidaltales_comments', 'json');
+        saveFile(JSON.stringify(comments, null, 2), 'application/json', 'tidaltales-comments_comments', 'json');
         return `Exported ${comments.length} comment${comments.length === 1 ? '' : 's'}.`;
     });
 }

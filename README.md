@@ -1,4 +1,4 @@
-# 💾 Tidal Tales Plugin — Local Instagram and TikTok Capture for Firefox
+# 💾 Tidal Tales Comments — Local Instagram, TikTok and TikTok Comment Capture for Firefox
 [![DOI](https://zenodo.org/badge/668640065.svg)](https://zenodo.org/doi/10.5281/zenodo.13383205)
 [![arXiv](https://img.shields.io/static/v1?message=arXiv:2409.01880&logo=arxiv&labelColor=B31B1B&color=B31B1B&logoColor=white&label=%20
 )](https://doi.org/10.48550/arXiv.2409.01880)
@@ -6,6 +6,12 @@
 <p align="center"><img alt="A screenshot of Tidal Tales Plugin Pop Up" width="50%" src="images/example_screenshot.png"></p>
 
 The Tidal Tales Plugin is a modified version of the original [Zeeschuimer project](https://github.com/digitalmethodsinitiative/zeeschuimer) designed to capture Instagram Stories, posts, Reels, TikTok videos, and TikTok comments. The project is based on the research and work done by Stijn Peeters for the [Digital Methods Initiative](https://digitalmethods.net).
+
+## About this variant
+
+**Tidal Tales Comments** is a variant of the Tidal Tales Plugin that adds TikTok comment capture. It has its own extension ID, name, orange icon, and download folder (`Downloads/tidaltales-comments/`), so it can be installed alongside the original plugin. Each extension keeps its own database. If both are active, both capture the same browsing and download the same media into their own folders; turn off the overlapping switches in one of them to avoid duplicate downloads.
+
+This variant has no signed release. Load it as a temporary add-on (see [Development](#development)), or sign it yourself, for example as an unlisted add-on with [`web-ext sign`](https://extensionworkshop.com/documentation/develop/web-ext-command-reference/#web-ext-sign) and your own addons.mozilla.org API key. The release links below install the original plugin.
 
 ## Usage
 
@@ -30,7 +36,7 @@ The **Comments** switch under TikTok is off by default. When it is on, every Tik
 
 To collect all comments of a video, open the video's own page (`tiktok.com/@user/video/…`), open the popup, and click **Load all comments**. The loader scrolls the comment list and expands reply threads at a human pace (about one step every 1–2 seconds), so TikTok's page sends its own requests and the plugin captures the responses. Optionally set **Max comments** (top-level comments, approximate) or untick **Include replies**. Loading continues if the popup closes; keep the tab open and visible, and press **Stop loading** to end early. It stops by itself when no new comments appear for several steps, when the limit is reached, or when you leave the page. A stall can also mean TikTok is showing a captcha or rate-limiting the session; solve it and start again. Expect several minutes for videos with thousands of comments. The loader depends on TikTok's page markup and may need updating when TikTok changes it; the selectors are kept together at the top of `content/comment-loader.js`.
 
-**Export comments (JSON)** saves `tidaltales_comments_<timestamp>.json`, an array with one record per comment in the dataset format of Apify's [TikTok Comments Scraper](https://apify.com/clockworks/tiktok-comments-scraper) (`cid`, `text`, `createTime`, `createTimeISO`, `diggCount`, `replyCommentTotal`, `uid`, `uniqueId`, `repliesToId`, `avatarThumbnail`, `likedByAuthor`, `pinnedByAuthor`, `mentions`, `detailedMentions`, `images`, `sticker`, `videoWebUrl`, `submittedVideoUrl`, `input`). Each record also has a `raw` field with the complete comment as TikTok sent it, so fields outside Apify's format (for example the commenter's nickname or region) are kept. Replies have `repliesToId` set to their parent comment. `submittedVideoUrl` and `input` are the page the comment was captured on. If a comment was seen more than once, the most recent observation is exported. Comments are not written as individual files and are not part of the CSV export; avatar and image URLs are signed and expire.
+**Export comments (JSON)** saves `tidaltales-comments_comments_<timestamp>.json`, an array with one record per comment in the dataset format of Apify's [TikTok Comments Scraper](https://apify.com/clockworks/tiktok-comments-scraper) (`cid`, `text`, `createTime`, `createTimeISO`, `diggCount`, `replyCommentTotal`, `uid`, `uniqueId`, `repliesToId`, `avatarThumbnail`, `likedByAuthor`, `pinnedByAuthor`, `mentions`, `detailedMentions`, `images`, `sticker`, `videoWebUrl`, `submittedVideoUrl`, `input`). Each record also has a `raw` field with the complete comment as TikTok sent it, so fields outside Apify's format (for example the commenter's nickname or region) are kept. Replies have `repliesToId` set to their parent comment. `submittedVideoUrl` and `input` are the page the comment was captured on. If a comment was seen more than once, the most recent observation is exported. Comments are not written as individual files and are not part of the CSV export; avatar and image URLs are signed and expire.
 
 ## Local files and capture limitations
 
@@ -38,9 +44,10 @@ Metadata and media stay on your computer; there is no 4CAT upload or other backe
 
 Files are written below your Firefox Downloads directory:
 
-- Stories retain `tidaltales/<username>/<id>.json` and media beside it.
-- Instagram posts and Reels use `tidaltales/instagram/<username>/<id>.*`.
-- TikTok uses `tidaltales/tiktok/<username>/<id>.*`.
+- Stories use `tidaltales-comments/<username>/<id>.json` and media beside it.
+- Instagram posts and Reels use `tidaltales-comments/instagram/<username>/<id>.*`.
+- TikTok uses `tidaltales-comments/tiktok/<username>/<id>.*`.
+- The original plugin uses the same layout below `tidaltales/`.
 - Carousel media have numbered suffixes. Each item has a raw JSON metadata file.
 
 Capture follows data delivered during browsing, including items a platform loads in a batch; it is not proof that every item appeared on screen. Some previews omit video URLs or captions. Opening the individual post can provide richer metadata, which updates a matching capture. Media links can expire or downloads can fail; check the popup and CSV status rather than assuming every file saved. Downloads are queued to limit concurrent work. Keep Firefox running until they finish. Clearing the database keeps downloaded files and does not cancel queued downloads.
