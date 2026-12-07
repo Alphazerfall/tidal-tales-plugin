@@ -31,6 +31,20 @@
         const data = parseJSON(response);
         if (!data) return [];
 
+        // Top-level comments (/api/comment/list/) and replies
+        // (/api/comment/list/reply/) share one shape: {comments: [...]}.
+        // The raw comment is kept; the Apify-style export mapping happens in the popup.
+        if (/\/api\/comment\/list\//.test(request.pathname)) {
+            const videoId = request.searchParams.get('aweme_id') || request.searchParams.get('item_id');
+            return (Array.isArray(data.comments) ? data.comments : [])
+                .filter(comment => comment && typeof comment === 'object' && comment.cid != null)
+                .map(comment => Object.assign({}, comment, {
+                    id: String(comment.cid),
+                    aweme_id: comment.aweme_id != null ? String(comment.aweme_id) : videoId,
+                    _tt_type: 'comment'
+                }));
+        }
+
         const scope = data.__DEFAULT_SCOPE__;
         let items = [];
         if (scope && Array.isArray(scope['webapp.updated-items'])) {

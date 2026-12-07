@@ -62,6 +62,27 @@ test('TikTok extracts API, SIGI and universal payloads and filters live video', 
     assert.equal(embedded[0]._tt_type, 'video');
 });
 
+test('TikTok extracts comments and replies with raw fields and video ID', () => {
+    const module = load('tiktok');
+    const page = 'https://www.tiktok.com/@alice/video/700';
+    const top = module.callback(JSON.stringify({ comments: [
+        { cid: '1', text: 'hi', aweme_id: '700', user: { unique_id: 'bob' }, reply_id: '0' },
+        { text: 'no id' }, null
+    ], has_more: 1 }), page, 'https://www.tiktok.com/api/comment/list/?aweme_id=700&cursor=0');
+    assert.deepEqual(Array.from(top, x => [x.id, x._tt_type, x.aweme_id]), [['1', 'comment', '700']]);
+    assert.equal(top[0].user.unique_id, 'bob');
+
+    const replies = module.callback(JSON.stringify({ comments: [{ cid: 2, text: 're', reply_id: '1' }] }),
+        page, 'https://www.tiktok.com/api/comment/list/reply/?item_id=700&comment_id=1');
+    assert.deepEqual(Array.from(replies, x => [x.id, x.aweme_id, x.reply_id]), [['2', '700', '1']]);
+
+    assert.equal(module.callback(JSON.stringify({ comments: null }), page,
+        'https://www.tiktok.com/api/comment/list/?aweme_id=700').length, 0);
+    // A comment response never yields video items.
+    assert.equal(module.callback(JSON.stringify({ comments: [], itemList: [{ id: '9' }] }), page,
+        'https://www.tiktok.com/api/comment/list/?aweme_id=700').length, 0);
+});
+
 test('parsers reject other domains and TikTok preload responses', () => {
     const instagram = load('instagram');
     const tiktok = load('tiktok');
