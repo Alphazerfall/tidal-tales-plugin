@@ -64,6 +64,7 @@ function permalink(item, type) {
 function contentType(item) {
     const data = item.data || {};
     const explicit = asText(data._tt_type).toLowerCase();
+    if (explicit === 'comment') return 'TikTok comment';
     if (explicit.includes('story')) return 'Story';
     if (explicit.includes('reel')) return 'Reel';
     if (explicit.includes('tiktok') || explicit.includes('video')) {
@@ -175,6 +176,92 @@ function toExportRow(item) {
     };
 }
 
+function isComment(item) {
+    return contentType(item) === 'TikTok comment';
+}
+
+function firstUrl(value) {
+    if (typeof value === 'string') return value;
+    const list = value && (value.url_list || value.urlList);
+    return Array.isArray(list) && typeof list[0] === 'string' ? list[0] : null;
+}
+
+function pageVideo(url) {
+    try {
+        const match = new URL(url).pathname.match(/^\/@([^/]+)\/video\/(\d+)/);
+        return match ? {author: decodeURIComponent(match[1]), id: match[2]} : null;
+    } catch (_) { return null; }
+}
+
+// Maps a raw TikTok comment to the dataset item shape of Apify's
+// clockworks/tiktok-comments-scraper, so existing analysis scripts work.
+// "input"/"submittedVideoUrl" are the page the comment was seen on, the
+// passive-capture counterpart of Apify's start URL.
+function toApifyComment(item, videoAuthors = {}) {
+    const c = item.data || {};
+    const user = c.user && typeof c.user === 'object' ? c.user : {};
+    const text = typeof c.text === 'string' ? c.text : '';
+    const videoId = c.aweme_id != null ? asText(c.aweme_id) : '';
+    const page = pageVideo(item.source_platform_url);
+    const author = videoAuthors[videoId] || (page && page.id === videoId ? page.author : '');
+    // Assumption (verify live): TikTok resolves /@/video/<id> when the author
+    // handle is unknown, i.e. the comment was captured off the video's own page
+    // and the video itself was not captured.
+    const videoWebUrl = videoId ? `https://www.tiktok.com/@${author}/video/${videoId}` : null;
+    const mentions = (Array.isArray(c.text_extra) ? c.text_extra : [])
+        .filter(extra => extra && extra.user_id && Number.isInteger(extra.start) && Number.isInteger(extra.end))
+        .map(extra => {
+            const name = text.slice(extra.start, extra.end).replace(/^@/, '');
+            return {id: asText(extra.user_id), name, profileUrl: `https://www.tiktok.com/@${name}`, secUid: extra.sec_uid || null};
+        });
+    const sticker = c.sticker && typeof c.sticker === 'object' ? c.sticker : null;
+    const createTime = c.create_time != null && Number.isFinite(Number(c.create_time)) ? Number(c.create_time) : null;
+    return {
+        cid: asText(c.cid),
+        text,
+        createTime,
+        createTimeISO: createTime == null ? null : isoDate(createTime) || null,
+        diggCount: c.digg_count ?? null,
+        replyCommentTotal: c.reply_comment_total ?? null,
+        uid: user.uid != null ? asText(user.uid) : null,
+        uniqueId: user.unique_id ?? null,
+        repliesToId: c.reply_id && asText(c.reply_id) !== '0' ? asText(c.reply_id) : null,
+        avatarThumbnail: firstUrl(user.avatar_thumb),
+        likedByAuthor: c.is_author_digged == null ? null : Boolean(c.is_author_digged),
+        pinnedByAuthor: Boolean(c.author_pin) || Number(c.stick_position) > 0,
+        mentions: mentions.map(mention => `@${mention.name}`),
+        detailedMentions: mentions,
+        images: (Array.isArray(c.image_list) ? c.image_list : []).filter(Boolean).map(image => ({
+            url: firstUrl(image.origin_url), thumbnailUrl: firstUrl(image.crop_url || image.thumb_url),
+            width: image.origin_url && image.origin_url.width || null, height: image.origin_url && image.origin_url.height || null
+        })),
+        sticker: sticker && {
+            id: sticker.id != null ? asText(sticker.id) : null, url: firstUrl(sticker.static_url),
+            animatedUrl: firstUrl(sticker.animate_url), width: sticker.width || null, height: sticker.height || null
+        },
+        videoWebUrl,
+        submittedVideoUrl: item.source_platform_url || null,
+        input: item.source_platform_url || null
+    };
+}
+
+// One record per comment: revisits create new observations, and the most
+// recently collected one has the freshest like and reply counts.
+function commentsForExport(items) {
+    const videoAuthors = {};
+    for (const item of items) {
+        const data = item.data || {};
+        const handle = data.author && (data.author.uniqueId || data.author.unique_id);
+        if (item.source_platform === 'tiktok.com' && !isComment(item) && data.id != null && handle) videoAuthors[asText(data.id)] = handle;
+    }
+    const latest = new Map();
+    for (const item of items.filter(isComment)) {
+        const previous = latest.get(item.item_id);
+        if (!previous || (item.timestamp_collected || 0) >= (previous.timestamp_collected || 0)) latest.set(item.item_id, item);
+    }
+    return [...latest.values()].map(item => toApifyComment(item, videoAuthors));
+}
+
 function escapeCSV(value) {
     let string = asText(value);
     // Prevent spreadsheet applications from treating collected text as a formula.
@@ -198,10 +285,12 @@ async function getItems() {
 }
 
 function summarizeItems(items) {
-    const counts = {stories: 0, posts: 0, reels: 0, tiktok: 0};
+    const counts = {stories: 0, posts: 0, reels: 0, tiktok: 0, comments: 0};
     const downloads = {complete: 0, pending: 0, issues: 0, unknown: 0};
     for (const item of items) {
         const type = contentType(item);
+        // Comments have no files, so they stay out of the download summary.
+        if (type === 'TikTok comment') { counts.comments++; continue; }
         const key = item.source_platform === 'tiktok.com' ? 'tiktok' :
             {Story: 'stories', Post: 'posts', Reel: 'reels'}[type];
         if (key) counts[key]++;
@@ -238,6 +327,7 @@ function renderCaptureSettings(settings) {
         input.checked = enabled;
         input.disabled = savingSettings;
     }
+    renderLoader();
 }
 
 async function saveCaptureSettings(patch) {
@@ -268,7 +358,8 @@ async function updateStats() {
         for (const [key, count] of Object.entries(counts)) {
             document.getElementById(`count-${key}`).textContent = new Intl.NumberFormat().format(count);
         }
-        document.getElementById('export-csv').disabled = total === 0 || exporting;
+        document.getElementById('export-csv').disabled = total === counts.comments || exporting;
+        document.getElementById('export-comments').disabled = counts.comments === 0 || exporting;
         document.getElementById('clear-data').disabled = total === 0;
         document.getElementById('collection-total').textContent = `${new Intl.NumberFormat().format(total)} records`;
         document.getElementById('download-total').textContent = total ?
@@ -305,29 +396,24 @@ async function clearDatabase() {
     }
 }
 
-async function exportDatabaseToCSV() {
+function saveFile(content, type, prefix, extension) {
+    const timestamp = new Date().toISOString().replace(/[:\-]/g, '').replace(/\..*$/, '');
+    const url = URL.createObjectURL(new Blob([content], {type}));
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `${prefix}_${timestamp}.${extension}`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function runExport(buttonId, produce) {
     if (exporting) return;
     exporting = true;
-    const button = document.getElementById('export-csv');
-    button.disabled = true;
+    document.getElementById(buttonId).disabled = true;
     try {
-        const items = await getItems();
-        if (!items.length) throw new Error('There are no collected records to export.');
-        const rows = items.map(toExportRow);
-        const csv = [
-            CSV_HEADERS.map(escapeCSV).join(','),
-            ...rows.map(row => CSV_HEADERS.map(header => escapeCSV(row[header])).join(','))
-        ].join('\r\n');
-        const timestamp = new Date().toISOString().replace(/[:\-]/g, '').replace(/\..*$/, '');
-        const url = URL.createObjectURL(new Blob([`\uFEFF${csv}`], {type: 'text/csv;charset=utf-8'}));
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = `tidaltales_export_${timestamp}.csv`;
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-        setTimeout(() => URL.revokeObjectURL(url), 1000);
-        setMessage(`Exported ${items.length} record${items.length === 1 ? '' : 's'}.`);
+        setMessage(produce(await getItems()));
     } catch (error) {
         console.error('Could not export collection data', error);
         setMessage(error.message || 'Could not export collection data.', true);
@@ -337,9 +423,89 @@ async function exportDatabaseToCSV() {
     }
 }
 
+// Comments have their own JSON export; in this CSV they would only fill
+// mostly empty post columns.
+function exportDatabaseToCSV() {
+    return runExport('export-csv', allItems => {
+        const items = allItems.filter(item => !isComment(item));
+        if (!items.length) throw new Error('There are no collected records to export.');
+        const rows = items.map(toExportRow);
+        const csv = [
+            CSV_HEADERS.map(escapeCSV).join(','),
+            ...rows.map(row => CSV_HEADERS.map(header => escapeCSV(row[header])).join(','))
+        ].join('\r\n');
+        saveFile(`\uFEFF${csv}`, 'text/csv;charset=utf-8', 'tidaltales_export', 'csv');
+        return `Exported ${items.length} record${items.length === 1 ? '' : 's'}.`;
+    });
+}
+
+function exportComments() {
+    return runExport('export-comments', items => {
+        const comments = commentsForExport(items);
+        if (!comments.length) throw new Error('There are no collected comments to export.');
+        saveFile(JSON.stringify(comments, null, 2), 'application/json', 'tidaltales_comments', 'json');
+        return `Exported ${comments.length} comment${comments.length === 1 ? '' : 's'}.`;
+    });
+}
+
+const VIDEO_PAGE = /^https:\/\/(?:www\.)?tiktok\.com\/@[^/]+\/video\/\d+/;
+let loaderTab = null;
+let loaderStatus = null;
+
+// The loader runs inside the TikTok tab, so it keeps going after the popup
+// closes; reopening the popup re-injects (a no-op) and reads its status.
+async function loaderCommand(message) {
+    await browser.tabs.executeScript(loaderTab.id, {file: '/content/comment-loader.js'});
+    const [status] = await browser.tabs.executeScript(loaderTab.id,
+        {code: `tidalCommentLoader.command(${JSON.stringify(message)})`});
+    return status;
+}
+
+function renderLoader() {
+    const button = document.getElementById('loader-toggle');
+    const status = document.getElementById('loader-status');
+    const running = Boolean(loaderStatus && loaderStatus.state === 'running');
+    const capturing = Boolean(captureSettings && !captureSettings.paused && captureSettings.modules.comments);
+    button.textContent = running ? 'Stop loading' : 'Load all comments';
+    button.disabled = !loaderTab || (!running && !capturing);
+    if (!loaderTab) status.textContent = 'Open a TikTok video page to load its comments.';
+    else if (!running && !capturing) status.textContent = 'Turn on Comments capture (and resume capture) first.';
+    else if (loaderStatus && loaderStatus.state !== 'idle') {
+        status.textContent = `${loaderStatus.comments} comments, ${loaderStatus.replies} replies loaded. ${loaderStatus.message}`;
+    } else status.textContent = 'Scrolls this video\'s comments so they are captured. Keep the tab open.';
+}
+
+async function refreshLoader() {
+    try {
+        const [tab] = await browser.tabs.query({active: true, currentWindow: true});
+        loaderTab = tab && VIDEO_PAGE.test(tab.url || '') ? tab : null;
+        loaderStatus = loaderTab ? await loaderCommand({action: 'status'}) : null;
+    } catch (error) {
+        console.error('Could not reach the comment loader', error);
+        loaderTab = null;
+        loaderStatus = null;
+    }
+    renderLoader();
+}
+
+async function toggleLoader() {
+    if (!loaderTab) return;
+    const running = loaderStatus && loaderStatus.state === 'running';
+    const max = Math.max(0, Math.floor(Number(document.getElementById('loader-max').value) || 0));
+    try {
+        loaderStatus = await loaderCommand(running ? {action: 'stop'} : {action: 'start', options: {
+            maxComments: max, includeReplies: document.getElementById('loader-replies').checked
+        }});
+        setMessage('');
+    } catch (error) {
+        setMessage(`Could not control the comment loader: ${error.message || error}`, true);
+    }
+    renderLoader();
+}
+
 let statsUpdate = null;
 function refreshStats() {
-    if (!statsUpdate) statsUpdate = updateStats().finally(() => { statsUpdate = null; });
+    if (!statsUpdate) statsUpdate = Promise.all([updateStats(), refreshLoader()]).finally(() => { statsUpdate = null; });
     return statsUpdate;
 }
 
@@ -352,6 +518,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     document.getElementById('clear-data').addEventListener('click', clearDatabase);
     document.getElementById('export-csv').addEventListener('click', exportDatabaseToCSV);
+    document.getElementById('export-comments').addEventListener('click', exportComments);
+    document.getElementById('loader-toggle').addEventListener('click', toggleLoader);
     document.getElementById('pause-capture').addEventListener('click', () => {
         if (captureSettings) saveCaptureSettings({paused: !captureSettings.paused});
     });

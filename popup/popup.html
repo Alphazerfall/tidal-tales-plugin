@@ -39,6 +39,20 @@
                 <label for="capture-tiktok">Videos <span class="muted inline-note">& photo posts</span></label><span class="count" id="count-tiktok">0</span>
                 <input id="capture-tiktok" class="switch" type="checkbox" role="switch" data-module="tiktok" aria-label="Capture TikTok videos and photo posts" disabled>
             </div>
+            <div class="module-row">
+                <label for="capture-comments">Comments</label><span class="count" id="count-comments">0</span>
+                <input id="capture-comments" class="switch" type="checkbox" role="switch" data-module="comments" aria-label="Capture TikTok comments" disabled>
+            </div>
+        </section>
+
+        <section class="comment-loader" aria-label="TikTok comment loader">
+            <h2>Load all comments</h2>
+            <p id="loader-status" class="hint" aria-live="polite">Open a TikTok video to load its comments.</p>
+            <div class="loader-options">
+                <label>Max comments <input id="loader-max" type="number" min="0" step="1" placeholder="All"></label>
+                <label><input id="loader-replies" type="checkbox" checked> Include replies</label>
+            </div>
+            <button id="loader-toggle" class="quiet-button wide-button" disabled>Load all comments</button>
         </section>
 
         <section class="collection" aria-label="Collection summary">
@@ -46,6 +60,7 @@
             <p id="download-total" class="hint">Loading download status…</p>
             <p id="download-issues" class="notice" hidden></p>
             <button id="export-csv" class="primary-button" disabled>Export CSV</button>
+            <button id="export-comments" class="quiet-button wide-button" disabled>Export comments (JSON)</button>
             <p class="hint storage-note">Media and JSON save automatically to Downloads / tidaltales.</p>
         </section>
         <div id="status" class="notice" role="status" aria-live="polite" hidden></div>

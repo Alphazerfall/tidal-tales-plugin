@@ -15,7 +15,7 @@ function loadPopup(overrides = {}) {
         ...overrides
     };
     vm.createContext(context);
-    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings};`, context);
+    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport};`, context);
     return context.popupExports;
 }
 
@@ -91,9 +91,10 @@ test('collection counts include disabled modules and separate download issues', 
         {source_platform:'instagram.com',data:{_tt_type:'reel'},download_status:'pending'},
         {source_platform:'tiktok.com',data:{_tt_type:'video'},download_status:'partial'},
         {source_platform:'tiktok.com',data:{_tt_type:'post'}},
+        {source_platform:'tiktok.com',data:{_tt_type:'comment'},download_status:'not_applicable'},
     ]);
     assert.deepEqual(JSON.parse(JSON.stringify(summary)), {
-        total:4,counts:{stories:1,posts:0,reels:1,tiktok:2},downloads:{complete:1,pending:1,issues:1,unknown:1}
+        total:5,counts:{stories:1,posts:0,reels:1,tiktok:2,comments:1},downloads:{complete:1,pending:1,issues:1,unknown:1}
     });
 });
 
@@ -106,7 +107,7 @@ function controlHarness(setCaptureSettings) {
     const popup = loadPopup({document,browser:{extension:{getBackgroundPage:()=>({zeeschuimer:{setCaptureSettings}})}}});
     return {popup,elements};
 }
-const allModules = {stories:true,posts:true,reels:true,tiktok:true};
+const allModules = {stories:true,posts:true,reels:true,tiktok:true,comments:true};
 
 test('pause preserves individual switch choices and resume action', () => {
     const {popup,elements}=controlHarness();
@@ -115,7 +116,7 @@ test('pause preserves individual switch choices and resume action', () => {
     assert.equal(elements.get('pause-capture').textContent,'Resume capture');
     assert.equal(elements.get('capture-reels').checked,false);
     assert.equal(elements.get('capture-stories').checked,true);
-    popup.renderCaptureSettings({paused:false,modules:{stories:false,posts:false,reels:false,tiktok:false}});
+    popup.renderCaptureSettings({paused:false,modules:{stories:false,posts:false,reels:false,tiktok:false,comments:false}});
     assert.equal(elements.get('capture-state').textContent,'All modules off');
     assert.equal(elements.get('pause-capture').disabled,true);
 });
@@ -139,4 +140,35 @@ test('capture switches are locked until their change is persisted',async()=>{
     await pending;
     assert.equal(elements.get('capture-reels').checked,false);
     assert.equal(elements.get('capture-reels').disabled,false);
+});
+
+test('maps raw TikTok comments to the Apify comments dataset shape', () => {
+    const {toApifyComment} = loadPopup();
+    const item = {source_platform:'tiktok.com', source_platform_url:'https://www.tiktok.com/@alice/video/700',
+        data:{_tt_type:'comment', cid:'5', text:'hi @bob!', create_time:1700000000, digg_count:3,
+            reply_comment_total:2, reply_id:'0', aweme_id:'700', is_author_digged:true, author_pin:false,
+            user:{uid:'11', unique_id:'carol', avatar_thumb:{url_list:['https://cdn.test/a.jpg']}},
+            text_extra:[{start:3, end:7, user_id:'12', sec_uid:'s12'}, {start:0, end:2, hashtag_name:'x'}]}};
+    assert.deepEqual(JSON.parse(JSON.stringify(toApifyComment(item))), {
+        cid:'5', text:'hi @bob!', createTime:1700000000, createTimeISO:'2023-11-14T22:13:20.000Z',
+        diggCount:3, replyCommentTotal:2, uid:'11', uniqueId:'carol', repliesToId:null,
+        avatarThumbnail:'https://cdn.test/a.jpg', likedByAuthor:true, pinnedByAuthor:false,
+        mentions:['@bob'], detailedMentions:[{id:'12', name:'bob', profileUrl:'https://www.tiktok.com/@bob', secUid:'s12'}],
+        images:[], sticker:null, videoWebUrl:'https://www.tiktok.com/@alice/video/700',
+        submittedVideoUrl:'https://www.tiktok.com/@alice/video/700', input:'https://www.tiktok.com/@alice/video/700'
+    });
+});
+
+test('comment export keeps the latest observation, links replies, and tolerates missing fields', () => {
+    const {commentsForExport} = loadPopup();
+    const comment = (cid, collected, extra) => ({item_id:cid, timestamp_collected:collected, source_platform:'tiktok.com',
+        source_platform_url:'https://www.tiktok.com/foryou', data:{_tt_type:'comment', cid, aweme_id:'700', ...extra}});
+    const result = commentsForExport([
+        comment('1', 1, {digg_count:1}), comment('1', 2, {digg_count:9}),
+        comment('2', 1, {reply_id:'1', user:null, create_time:'bad'}),
+        {item_id:'700', source_platform:'tiktok.com', data:{_tt_type:'video', id:'700', author:{uniqueId:'alice'}}},
+    ]);
+    assert.deepEqual(JSON.parse(JSON.stringify(result.map(c => [c.cid, c.diggCount, c.repliesToId]))), [['1', 9, null], ['2', null, '1']]);
+    assert.equal(result[0].videoWebUrl, 'https://www.tiktok.com/@alice/video/700');
+    assert.deepEqual([result[1].uid, result[1].createTime, result[1].createTimeISO], [null, null, null]);
 });
