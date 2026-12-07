@@ -474,7 +474,7 @@ function renderLoader() {
     else if (!running && !capturing) status.textContent = 'Turn on Comments capture (and resume capture) first.';
     else if (loaderStatus && loaderStatus.state !== 'idle') {
         status.textContent = `${loaderStatus.comments} comments, ${loaderStatus.replies} replies loaded. ${loaderStatus.message}`;
-    } else status.textContent = 'Scrolls this video\'s comments so they are captured. Keep the tab open.';
+    } else status.textContent = 'Loads this video\'s comments so they are captured. Keep the tab open.';
 }
 
 async function refreshLoader() {
