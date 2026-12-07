@@ -241,7 +241,9 @@ function toApifyComment(item, videoAuthors = {}) {
         },
         videoWebUrl,
         submittedVideoUrl: item.source_platform_url || null,
-        input: item.source_platform_url || null
+        input: item.source_platform_url || null,
+        // The complete comment as TikTok sent it, for fields Apify's format lacks.
+        raw: Object.fromEntries(Object.entries(c).filter(([key]) => key !== '_tt_type'))
     };
 }
 

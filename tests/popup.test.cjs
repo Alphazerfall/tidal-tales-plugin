@@ -149,7 +149,11 @@ test('maps raw TikTok comments to the Apify comments dataset shape', () => {
             reply_comment_total:2, reply_id:'0', aweme_id:'700', is_author_digged:true, author_pin:false,
             user:{uid:'11', unique_id:'carol', avatar_thumb:{url_list:['https://cdn.test/a.jpg']}},
             text_extra:[{start:3, end:7, user_id:'12', sec_uid:'s12'}, {start:0, end:2, hashtag_name:'x'}]}};
-    assert.deepEqual(JSON.parse(JSON.stringify(toApifyComment(item))), {
+    const exported = JSON.parse(JSON.stringify(toApifyComment(item)));
+    const {_tt_type, ...raw} = item.data;
+    assert.deepEqual(exported.raw, raw);
+    delete exported.raw;
+    assert.deepEqual(exported, {
         cid:'5', text:'hi @bob!', createTime:1700000000, createTimeISO:'2023-11-14T22:13:20.000Z',
         diggCount:3, replyCommentTotal:2, uid:'11', uniqueId:'carol', repliesToId:null,
         avatarThumbnail:'https://cdn.test/a.jpg', likedByAuthor:true, pinnedByAuthor:false,
