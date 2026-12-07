@@ -16,18 +16,43 @@ function factory() {
 function fakeEnv({total = 50, perScroll = 20, replies = 0} = {}) {
     const env = {comments: 0, replies: 0, expanded: 0, opened: 0, page: '/@a/video/1', rounds: 0,
         path: () => env.page,
+        videoId: () => null,
+        fetchJson: async () => null,
+        apiDelay: () => 0,
         counts: () => ({comments: env.comments, replies: env.replies}),
         openComments: () => { env.opened++; },
         expandReplies: () => { env.expanded++; env.replies = Math.min(replies, env.replies + 5); },
         scroll: () => { env.rounds++; env.comments = Math.min(total, env.comments + perScroll); },
         delay: () => 0,
-        sleep: () => Promise.resolve()
+        // Yield a macrotask, as a real timer does, so status checks can interleave.
+        sleep: () => new Promise(resolve => setImmediate(resolve))
+    };
+    return env;
+}
+
+// A fake comment API: `total` top-level comments, every third one with `replies` replies.
+function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50} = {}) {
+    const env = fakeEnv();
+    env.videoId = () => '700';
+    env.requests = [];
+    env.fetchJson = async (path, params) => {
+        env.requests.push([path, params]);
+        if (env.requests.length > failAfter) return null;
+        const cursor = Number(params.cursor);
+        if (path.endsWith('/reply/')) {
+            const n = Math.min(pageSize, replies - cursor);
+            return {status_code: 0, comments: Array.from({length: n}, (_, i) => ({cid: `r${cursor + i}`})),
+                cursor: cursor + n, has_more: cursor + n < replies ? 1 : 0};
+        }
+        const n = Math.min(pageSize, total - cursor);
+        return {status_code: 0, cursor: cursor + n, has_more: cursor + n < total ? 1 : 0,
+            comments: Array.from({length: n}, (_, i) => ({cid: String(cursor + i), reply_comment_total: (cursor + i) % 3 ? 0 : replies}))};
     };
     return env;
 }
 
 async function settle(loader) {
-    for (let i = 0; i < 1000; i++) {
+    for (let i = 0; i < 10000; i++) {
         const status = loader.command({action: 'status'});
         if (status.state !== 'running') return status;
         await new Promise(resolve => setImmediate(resolve));
@@ -78,4 +103,58 @@ test('clicking reply buttons without growth still counts as a stall', async () =
     loader.command({action: 'start'});
     assert.equal((await settle(loader)).state, 'done');
     assert.equal(env.rounds, 6);
+});
+
+test('API mode pages through comments and replies until has_more ends', async () => {
+    const env = apiEnv({total: 120, replies: 60});
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    const status = await settle(loader);
+    assert.deepEqual([status.state, status.mode, status.comments, status.message], ['done', 'api', 120, 'All comments loaded.']);
+    // 40 of the 120 comments have 60 replies each, fetched in pages of 50.
+    assert.equal(status.replies, 40 * 60);
+    const top = env.requests.filter(([path]) => !path.endsWith('/reply/'));
+    assert.deepEqual(top.map(([, params]) => params.cursor), [0, 50, 100]);
+    assert.equal(env.rounds, 0);
+});
+
+test('API mode respects the limit, skips replies, and stops on request', async () => {
+    const env = apiEnv({total: 1000, replies: 5});
+    const loader = factory()(env);
+    loader.command({action: 'start', options: {maxComments: 60, includeReplies: false}});
+    const status = await settle(loader);
+    assert.deepEqual([status.comments, status.replies, status.message], [100, 0, 'Reached the comment limit.']);
+
+    const endless = apiEnv({total: 1e9});
+    const second = factory()(endless);
+    second.command({action: 'start', options: {includeReplies: false}});
+    await new Promise(resolve => setImmediate(resolve));
+    second.command({action: 'stop'});
+    assert.equal((await settle(second)).state, 'stopped');
+});
+
+test('API refusal at start falls back to scrolling; refusal mid-run stops with a hint', async () => {
+    const refused = apiEnv({failAfter: 0});
+    Object.assign(refused, {comments: 0});
+    const loader = factory()(refused);
+    loader.command({action: 'start'});
+    const fallback = await settle(loader);
+    assert.equal(fallback.mode, 'scroll');
+    assert.equal(refused.requests.length, 3);
+    assert.ok(refused.rounds > 0);
+
+    const limited = apiEnv({total: 500, failAfter: 2});
+    const second = factory()(limited);
+    second.command({action: 'start', options: {includeReplies: false}});
+    const status = await settle(second);
+    assert.equal(status.comments, 100);
+    assert.match(status.message, /stopped answering/);
+});
+
+test('API mode stops when the cursor does not advance', async () => {
+    const env = apiEnv();
+    env.fetchJson = async () => ({status_code: 0, comments: [{cid: '1'}], cursor: 0, has_more: 1});
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    assert.equal((await settle(loader)).message, 'All comments loaded.');
 });
