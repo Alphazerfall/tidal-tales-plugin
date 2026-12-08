@@ -59,7 +59,10 @@
 
     // Scroll rounds without new comments before the list counts as finished. A
     // captcha or rate limit also looks like a stall, so the message says so.
-    const STALL_ROUNDS = 6;
+    // Rounds alternate between the end and a step back (NUDGE_PX), so this
+    // gives TikTok five chances to load more, about 15-20 s.
+    const STALL_ROUNDS = 10;
+    const NUDGE_PX = 600;
 
     function createLoader(env) {
         let status = {state: 'idle'};
@@ -425,6 +428,16 @@
             }).observe({type: 'resource', buffered: true});
         } catch (_) { /* direct requests then use the minimal parameters */ }
 
+        // TikTok loads more when the end of a list comes into view. If the
+        // list is already at its end (a load was slow or failed), scrolling
+        // there again changes nothing, so step back up this round; the next
+        // round brings the end into view again.
+        function toEnd(target) {
+            if (!target) return;
+            const atEnd = target.scrollTop + target.clientHeight >= target.scrollHeight - 5;
+            target.scrollTop = atEnd ? Math.max(0, target.scrollHeight - target.clientHeight - NUDGE_PX) : target.scrollHeight;
+        }
+
         // Reuse the parameters of the page's own request (device and session
         // identifiers, msToken), which makes a direct request look ordinary.
         function pageParams() {
@@ -534,12 +547,9 @@
             // back above its expanded replies before TikTok notices the end.
             scroll() {
                 const comments = all(SELECTORS.topComment);
-                const last = comments[comments.length - 1];
-                const container = scrollableAncestor(last);
-                if (container) container.scrollTop = container.scrollHeight;
-                else window.scrollTo(0, document.documentElement.scrollHeight);
+                toEnd(scrollableAncestor(comments[comments.length - 1]) || document.scrollingElement);
             },
-            scrollPage: () => window.scrollTo(0, document.documentElement.scrollHeight),
+            scrollPage: () => toEnd(document.scrollingElement),
             // Jittered pauses: short between API pages, human-paced for scrolling.
             apiDelay: () => 300 + Math.random() * 400,
             delay: () => 1200 + Math.random() * 1000,

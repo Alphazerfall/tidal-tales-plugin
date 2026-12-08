@@ -122,7 +122,7 @@ test('clicking reply buttons without growth still counts as a stall', async () =
     const loader = factory()(env);
     loader.command({action: 'start'});
     assert.equal((await settle(loader)).state, 'done');
-    assert.equal(env.rounds, 6);
+    assert.equal(env.rounds, 10);
 });
 
 test('API mode pages through comments and replies until has_more ends', async () => {
