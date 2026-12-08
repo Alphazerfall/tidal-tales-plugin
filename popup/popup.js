@@ -180,6 +180,34 @@ function isComment(item) {
     return contentType(item) === 'TikTok comment';
 }
 
+// A TikTok video seen only in a hashtag list: metadata for sampling, no media.
+function isCandidateOnly(item) {
+    return Boolean(item.candidate_hashtag) && item.download_status === 'not_applicable' && !isComment(item);
+}
+
+// One line per unique video seen on a hashtag page: TikTok's own item
+// (unchanged apart from the plugin's internal marker) and every hashtag page
+// it was listed on. Filtering and sampling happen in the analysis notebook.
+function hashtagCandidates(items) {
+    const hashtags = new Map();
+    const seen = new Map();
+    for (const item of items) {
+        if (!item.candidate_hashtag || isComment(item)) continue;
+        if (!hashtags.has(item.item_id)) hashtags.set(item.item_id, new Set());
+        hashtags.get(item.item_id).add(item.candidate_hashtag);
+        const times = seen.get(item.item_id) || [Infinity, -Infinity];
+        seen.set(item.item_id, [Math.min(times[0], item.timestamp_collected || Infinity), Math.max(times[1], item.timestamp_collected || -Infinity)]);
+    }
+    return latestById(items.filter(item => item.candidate_hashtag && !isComment(item))).map(item => {
+        const {_tt_type, ...post} = item.data || {};
+        const [first, last] = seen.get(item.item_id);
+        return {record_type: 'tiktok_candidate', post_id: asText(item.item_id),
+            matched_hashtags: [...hashtags.get(item.item_id)].sort(),
+            first_collected_at: Number.isFinite(first) ? isoSeconds(first, true) : null,
+            last_collected_at: Number.isFinite(last) ? isoSeconds(last, true) : null, post};
+    });
+}
+
 function firstUrl(value) {
     if (typeof value === 'string') return value;
     const list = value && (value.url_list || value.urlList);
@@ -329,12 +357,16 @@ async function getItems() {
 }
 
 function summarizeItems(items) {
-    const counts = {stories: 0, posts: 0, reels: 0, tiktok: 0, comments: 0};
+    const counts = {stories: 0, posts: 0, reels: 0, tiktok: 0, comments: 0, candidates: 0};
     const downloads = {complete: 0, pending: 0, issues: 0, unknown: 0};
+    const candidateIds = new Set();
     for (const item of items) {
         const type = contentType(item);
-        // Comments have no files, so they stay out of the download summary.
+        // Comments and hashtag candidates have no files, so they stay out of
+        // the download summary.
         if (type === 'TikTok comment') { counts.comments++; continue; }
+        if (item.candidate_hashtag) candidateIds.add(item.item_id);
+        if (isCandidateOnly(item)) continue;
         const key = item.source_platform === 'tiktok.com' ? 'tiktok' :
             {Story: 'stories', Post: 'posts', Reel: 'reels'}[type];
         if (key) counts[key]++;
@@ -344,6 +376,7 @@ function summarizeItems(items) {
         else if (['failed', 'partial', 'error'].includes(state)) downloads.issues++;
         else downloads.unknown++;
     }
+    counts.candidates = candidateIds.size;
     return {counts, downloads, total: items.length};
 }
 
@@ -404,15 +437,17 @@ async function updateStats() {
         for (const [key, count] of Object.entries(counts)) {
             document.getElementById(`count-${key}`).textContent = new Intl.NumberFormat().format(count);
         }
-        document.getElementById('export-csv').disabled = total === counts.comments || exporting;
+        const mediaRecords = items.filter(item => !isComment(item) && !isCandidateOnly(item)).length;
+        document.getElementById('export-csv').disabled = mediaRecords === 0 || exporting;
+        document.getElementById('export-candidates').disabled = counts.candidates === 0 || exporting;
         document.getElementById('export-comments').disabled = counts.comments === 0 || exporting;
         document.getElementById('export-comments-jsonl').disabled = counts.comments === 0 || exporting;
         document.getElementById('clear-data').disabled = total === 0;
         document.getElementById('collection-total').textContent = `${new Intl.NumberFormat().format(total)} records`;
-        document.getElementById('download-total').textContent = total ?
+        document.getElementById('download-total').textContent = mediaRecords ?
             `${downloads.complete} complete · ${downloads.pending} pending` +
             (downloads.unknown ? ` · ${downloads.unknown} unverified` : '') :
-            'Nothing collected yet. Browse a supported site to begin.';
+            (total ? 'No media records yet.' : 'Nothing collected yet. Browse a supported site to begin.');
         const issues = document.getElementById('download-issues');
         issues.hidden = !downloads.issues;
         issues.textContent = `${downloads.issues} record${downloads.issues === 1 ? ' needs' : 's need'} attention. Export CSV for download errors.`;
@@ -473,11 +508,11 @@ async function runExport(buttonId, produce) {
     }
 }
 
-// Comments have their own JSON export; in this CSV they would only fill
-// mostly empty post columns.
+// Comments and hashtag candidates have their own exports; in this CSV they
+// would only fill mostly empty media columns.
 function exportDatabaseToCSV() {
     return runExport('export-csv', allItems => {
-        const items = allItems.filter(item => !isComment(item));
+        const items = allItems.filter(item => !isComment(item) && !isCandidateOnly(item));
         if (!items.length) throw new Error('There are no collected records to export.');
         const rows = items.map(toExportRow);
         const csv = [
@@ -498,6 +533,15 @@ function exportComments() {
     });
 }
 
+function exportCandidates() {
+    return runExport('export-candidates', items => {
+        const candidates = hashtagCandidates(items);
+        if (!candidates.length) throw new Error('There are no hashtag candidates to export.');
+        saveFile(candidates.map(record => JSON.stringify(record)).join('\n') + '\n', 'application/x-ndjson', 'candidates', 'jsonl');
+        return `Exported ${candidates.length} candidate video${candidates.length === 1 ? '' : 's'}.`;
+    });
+}
+
 function exportSeminarComments() {
     return runExport('export-comments-jsonl', items => {
         const timestamp = fileTimestamp();
@@ -510,7 +554,9 @@ function exportSeminarComments() {
 }
 
 const VIDEO_PAGE = /^https:\/\/(?:www\.)?tiktok\.com\/@[^/]+\/(?:video|photo)\/\d+/;
+const TAG_PAGE = /^https:\/\/(?:www\.)?tiktok\.com\/tag\/[^/?#]+/;
 let loaderTab = null;
+let loaderJob = 'comments';
 let loaderStatus = null;
 
 // The loader runs inside the TikTok tab, so it keeps going after the popup
@@ -535,6 +581,16 @@ function loaderSummary(status) {
     const elapsed = Math.max(0, (status.endedAt || status.now || Date.now()) - status.startedAt);
     const perMinute = elapsed > 0 ? loaded / (elapsed / 60000) : 0;
     const mode = {api: 'Direct', scroll: 'Scrolling'}[status.mode] || 'Starting';
+    if (status.job === 'hashtag') {
+        const videos = status.videos || 0;
+        const minutes = elapsed / 60000;
+        let counts = `${mode} · ${number(videos)} videos for #${status.hashtag}`;
+        if (status.total) counts += ` (TikTok count ~${number(status.total)})`;
+        if (status.mode === 'api') counts += ` · ${number(status.saved)} saved`;
+        let rate = `${formatDuration(elapsed)} · ${number(Math.round(minutes > 0 ? videos / minutes : 0))}/min · ${number(status.requests)} requests`;
+        if (status.retries) rate += ` · ${number(status.retries)} retries`;
+        return {counts, rate};
+    }
     let counts = `${mode} · ${number(status.comments)} comments + ${number(status.replies)} replies`;
     if (status.total) counts += ` of ~${number(status.total)}`;
     if (status.mode === 'api') counts += ` · ${number(status.saved)} saved`;
@@ -550,14 +606,20 @@ function renderLoader() {
     const button = document.getElementById('loader-toggle');
     const status = document.getElementById('loader-status');
     const running = Boolean(loaderStatus && loaderStatus.state === 'running');
-    const capturing = Boolean(captureSettings && !captureSettings.paused && captureSettings.modules.comments);
-    button.textContent = running ? 'Stop loading' : 'Load all comments';
+    const hashtag = loaderJob === 'hashtag';
+    const module = hashtag ? 'tiktok' : 'comments';
+    const capturing = Boolean(captureSettings && !captureSettings.paused && captureSettings.modules[module]);
+    document.getElementById('loader-title').textContent = hashtag ? 'Collect hashtag videos' : 'Load all comments';
+    document.getElementById('loader-max-label').textContent = hashtag ? 'Max videos' : 'Max comments';
+    document.getElementById('loader-replies-option').hidden = hashtag;
+    button.textContent = running ? 'Stop loading' : hashtag ? 'Collect hashtag videos' : 'Load all comments';
     button.disabled = !loaderTab || (!running && !capturing);
-    if (!loaderTab) status.textContent = 'Open a TikTok video page to load its comments.';
-    else if (!running && !capturing) status.textContent = 'Turn on Comments capture (and resume capture) first.';
+    if (!loaderTab) status.textContent = 'Open a TikTok video page to load its comments, or a hashtag page (tiktok.com/tag/…) to collect its videos.';
+    else if (!running && !capturing) status.textContent = `Turn on ${hashtag ? 'Videos' : 'Comments'} capture (and resume capture) first.`;
     else if (loaderStatus && loaderStatus.state !== 'idle') {
         status.textContent = [loaderStatus.message, loaderStatus.lastError].filter(Boolean).join(' ');
-    } else status.textContent = 'Loads this video\'s comments so they are captured. Keep the tab open.';
+    } else status.textContent = hashtag ? 'Lists every video TikTok shows for this hashtag as sampling candidates (metadata only). Keep the tab open.' :
+        'Loads this video\'s comments so they are captured. Keep the tab open.';
     const summary = loaderTab ? loaderSummary(loaderStatus) : null;
     for (const [id, text] of [['loader-counts', summary && summary.counts], ['loader-rate', summary && summary.rate]]) {
         const line = document.getElementById(id);
@@ -569,7 +631,8 @@ function renderLoader() {
 async function refreshLoader() {
     try {
         const [tab] = await browser.tabs.query({active: true, currentWindow: true});
-        loaderTab = tab && VIDEO_PAGE.test(tab.url || '') ? tab : null;
+        loaderTab = tab && (VIDEO_PAGE.test(tab.url || '') || TAG_PAGE.test(tab.url || '')) ? tab : null;
+        loaderJob = loaderTab && TAG_PAGE.test(loaderTab.url) ? 'hashtag' : 'comments';
         loaderStatus = loaderTab ? await loaderCommand({action: 'status'}) : null;
     } catch (error) {
         console.error('Could not reach the comment loader', error);
@@ -585,7 +648,7 @@ async function toggleLoader() {
     const max = Math.max(0, Math.floor(Number(document.getElementById('loader-max').value) || 0));
     try {
         loaderStatus = await loaderCommand(running ? {action: 'stop'} : {action: 'start', options: {
-            maxComments: max, includeReplies: document.getElementById('loader-replies').checked
+            max, includeReplies: document.getElementById('loader-replies').checked
         }});
         setMessage('');
     } catch (error) {
@@ -611,6 +674,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('export-csv').addEventListener('click', exportDatabaseToCSV);
     document.getElementById('export-comments').addEventListener('click', exportComments);
     document.getElementById('export-comments-jsonl').addEventListener('click', exportSeminarComments);
+    document.getElementById('export-candidates').addEventListener('click', exportCandidates);
     document.getElementById('loader-toggle').addEventListener('click', toggleLoader);
     document.getElementById('pause-capture').addEventListener('click', () => {
         if (captureSettings) saveCaptureSettings({paused: !captureSettings.paused});

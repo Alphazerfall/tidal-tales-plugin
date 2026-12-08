@@ -208,3 +208,21 @@ test('comment loader auto-starts once per opened video when enabled',async()=>{
     await open('https://www.tiktok.com/@alice/video/701');
     assert.equal(injected.length,2);
 });
+
+test('hashtag pages store listed videos as metadata-only candidates',async()=>{
+    const {zs,tables,downloads}=harness({tabUrl:'https://www.tiktok.com/tag/Bundestag?lang=de'});await zs.ready;
+    zs.register_module('TikTok','tiktok.com',()=>[{id:'1',_tt_type:'video'},{id:'c1',_tt_type:'comment',aweme_id:'1'}]);
+    await zs.parse_request('{}','','https://www.tiktok.com/api/challenge/item_list/',2);
+    await Promise.all(zs.download_jobs.values());
+    assert.deepEqual(tables.items.rows.map(row=>[row.item_id,row.candidate_hashtag,row.download_status]),[['1','bundestag','not_applicable']]);
+    assert.equal(downloads.length,0);
+
+    // Without the open-video option, hashtag videos are captured fully but still tagged.
+    const full=harness({tabUrl:'https://www.tiktok.com/tag/bundestag'});await full.zs.ready;
+    await full.zs.setCaptureSettings({options:{openVideoOnly:false}});
+    full.zs.register_module('TikTok','tiktok.com',()=>[{id:'1',_tt_type:'video'}]);
+    await full.zs.parse_request('{}','','https://www.tiktok.com/api/challenge/item_list/',2);
+    await Promise.all(full.zs.download_jobs.values());
+    assert.equal(full.tables.items.rows[0].candidate_hashtag,'bundestag');
+    assert.equal(full.downloads.length,1);
+});

@@ -103,6 +103,14 @@ window.zeeschuimer = {
             return match ? match[1] : null;
         } catch (_) { return null; }
     },
+    // The hashtag of a TikTok tag page, e.g. /tag/bundestag -> "bundestag".
+    tiktok_hashtag(url) {
+        if (this.platform_for_url(url) !== 'tiktok.com') return null;
+        try {
+            const match = new URL(url).pathname.match(/^\/tag\/([^/]+)/);
+            return match ? decodeURIComponent(match[1]).toLowerCase() : null;
+        } catch (_) { return null; }
+    },
     platform_enabled(platform) {
         if (!this.capture_settings || this.capture_settings.paused) return false;
         if (platform === 'tiktok.com') return this.capture_settings.modules.tiktok || this.capture_settings.modules.comments;
@@ -111,19 +119,23 @@ window.zeeschuimer = {
         }
         return false;
     },
-    item_enabled(platform, item, pageUrl) {
-        if (!this.platform_enabled(platform)) return false;
+    // How an item is captured: null (skipped), 'full' (stored, media
+    // downloaded), or 'candidate' (TikTok video listed on a hashtag page while
+    // "only the open video" is on: stored as metadata for sampling, no media).
+    capture_mode(platform, item, pageUrl) {
+        if (!this.platform_enabled(platform)) return null;
         const kind = String(item && item._tt_type || '').toLowerCase();
+        const settings = this.capture_settings;
         if (platform === 'tiktok.com') {
-            const enabled = kind === 'comment' ? this.capture_settings.modules.comments : this.capture_settings.modules.tiktok;
-            if (!enabled || !this.capture_settings.options.openVideoOnly) return enabled;
+            const enabled = kind === 'comment' ? settings.modules.comments : settings.modules.tiktok;
+            if (!enabled) return null;
+            if (!settings.options.openVideoOnly) return 'full';
             const openId = this.tiktok_video_id(pageUrl);
-            return Boolean(openId) && String(kind === 'comment' ? item.aweme_id : item.id) === openId;
+            if (openId) return String(kind === 'comment' ? item.aweme_id : item.id) === openId ? 'full' : null;
+            return kind !== 'comment' && this.tiktok_hashtag(pageUrl) ? 'candidate' : null;
         }
-        if (kind === 'story') return this.capture_settings.modules.stories;
-        if (kind === 'reel') return this.capture_settings.modules.reels;
-        if (kind === 'post') return this.capture_settings.modules.posts;
-        return false;
+        const enabled = {story: settings.modules.stories, reel: settings.modules.reels, post: settings.modules.posts}[kind];
+        return enabled ? 'full' : null;
     },
     enqueue(operation) {
         const work = this.queue.then(() => this.ready).then(operation);
@@ -175,6 +187,7 @@ window.zeeschuimer = {
         const oldURL = this.tab_url_map[tabId];
         if (oldURL && oldURL !== source_platform_url) await this.nav_handler(tabId);
         this.tab_url_map[tabId] = source_platform_url;
+        const hashtag = this.tiktok_hashtag(source_platform_url);
         let nav = await db.nav.where({tab_id: tabId, session: this.session}).first();
         if (!nav) {
             nav = {tab_id: tabId, session: this.session, index: 0};
@@ -187,7 +200,7 @@ window.zeeschuimer = {
             try { items = await module.callback(response, source_platform_url, source_url); }
             catch (error) { console.error(`Unable to parse ${module.name}:`, error); continue; }
             for (const item of items || []) {
-                if (captureRevision !== this.capture_revision || !this.item_enabled(platform, item, source_platform_url)) continue;
+                if (captureRevision !== this.capture_revision || !this.capture_mode(platform, item, source_platform_url)) continue;
                 const item_id = String(item.id || item.pk || '');
                 if (!item_id) continue;
                 stored++;
@@ -203,17 +216,20 @@ window.zeeschuimer = {
                 }
                 if (existing && JSON.stringify(existing.data) === JSON.stringify(data)) continue;
                 // Settings may change while the duplicate lookup is awaiting IndexedDB.
-                if (captureRevision !== this.capture_revision || !this.item_enabled(platform, item, source_platform_url)) continue;
-                // Comments live only in the database and the comments export; a file
-                // per comment would flood the download queue.
-                const isComment = item._tt_type === 'comment';
+                const mode = captureRevision === this.capture_revision && this.capture_mode(platform, item, source_platform_url);
+                if (!mode) continue;
+                // Comments and hashtag candidates live only in the database and
+                // the exports; a file per comment would flood the download queue,
+                // and candidate media is only downloaded for the drawn sample.
+                const metadataOnly = item._tt_type === 'comment' || mode === 'candidate';
                 const row = {nav_index, item_id, timestamp_collected: Date.now(),
                     source_platform: platform, source_platform_url, source_url,
                     user_agent: navigator.userAgent, data,
-                    download_status: isComment ? 'not_applicable' : 'pending', local_files: []};
+                    download_status: metadataOnly ? 'not_applicable' : 'pending', local_files: []};
+                if (hashtag && platform === 'tiktok.com' && item._tt_type !== 'comment') row.candidate_hashtag = hashtag;
                 if (existing) { row.id = existing.id; await db.items.update(row.id, row); }
                 else row.id = await db.items.add(row);
-                if (isComment) continue;
+                if (metadataOnly) continue;
                 // Downloads have a separate bounded queue and cannot block capture.
                 const previous = this.download_jobs.get(row.id) || Promise.resolve();
                 const job = previous.then(() => tidalStorage.save(row)).then(result => db.items.update(row.id, result))

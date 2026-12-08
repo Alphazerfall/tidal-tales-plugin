@@ -44,6 +44,10 @@
                 <input id="capture-comments" class="switch" type="checkbox" role="switch" data-module="comments" aria-label="Capture TikTok comments" disabled>
             </div>
             <div class="module-row">
+                <span class="row-label">Hashtag candidates <span class="muted inline-note">metadata only</span></span><span class="count" id="count-candidates">0</span>
+                <span class="switch-spacer"></span>
+            </div>
+            <div class="module-row">
                 <label for="option-openVideoOnly">Only the open video <span class="muted inline-note">skip feeds &amp; suggestions</span></label>
                 <input id="option-openVideoOnly" class="switch" type="checkbox" role="switch" data-option="openVideoOnly" aria-label="Capture only the TikTok video that is open" disabled>
             </div>
@@ -53,14 +57,14 @@
             </div>
         </section>
 
-        <section class="comment-loader" aria-label="TikTok comment loader">
-            <h2>Load all comments</h2>
+        <section class="comment-loader" aria-label="TikTok loader">
+            <h2 id="loader-title">Load all comments</h2>
             <p id="loader-status" class="hint" aria-live="polite">Open a TikTok video to load its comments.</p>
             <p id="loader-counts" class="loader-line" hidden></p>
             <p id="loader-rate" class="loader-line muted" hidden></p>
             <div class="loader-options">
-                <label>Max comments <input id="loader-max" type="number" min="0" step="1" placeholder="All"></label>
-                <label><input id="loader-replies" type="checkbox" checked> Include replies</label>
+                <label><span id="loader-max-label">Max comments</span> <input id="loader-max" type="number" min="0" step="1" placeholder="All"></label>
+                <label id="loader-replies-option"><input id="loader-replies" type="checkbox" checked> Include replies</label>
             </div>
             <button id="loader-toggle" class="quiet-button wide-button" disabled>Load all comments</button>
         </section>
@@ -70,6 +74,7 @@
             <p id="download-total" class="hint">Loading download status…</p>
             <p id="download-issues" class="notice" hidden></p>
             <button id="export-csv" class="primary-button" disabled>Export CSV</button>
+            <button id="export-candidates" class="quiet-button wide-button" disabled>Hashtag candidates (JSONL)</button>
             <button id="export-comments-jsonl" class="quiet-button wide-button" disabled>Comments for seminar (comments.jsonl)</button>
             <button id="export-comments" class="quiet-button wide-button" disabled>Comments, Apify format (JSON)</button>
             <p class="hint storage-note">Media and JSON save automatically to Downloads / tidaltales-comments.</p>

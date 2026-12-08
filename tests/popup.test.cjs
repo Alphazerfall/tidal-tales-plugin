@@ -15,7 +15,7 @@ function loadPopup(overrides = {}) {
         ...overrides
     };
     vm.createContext(context);
-    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, seminarComments};`, context);
+    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, seminarComments, hashtagCandidates};`, context);
     return context.popupExports;
 }
 
@@ -94,7 +94,7 @@ test('collection counts include disabled modules and separate download issues', 
         {source_platform:'tiktok.com',data:{_tt_type:'comment'},download_status:'not_applicable'},
     ]);
     assert.deepEqual(JSON.parse(JSON.stringify(summary)), {
-        total:5,counts:{stories:1,posts:0,reels:1,tiktok:2,comments:1},downloads:{complete:1,pending:1,issues:1,unknown:1}
+        total:5,counts:{stories:1,posts:0,reels:1,tiktok:2,comments:1,candidates:0},downloads:{complete:1,pending:1,issues:1,unknown:1}
     });
 });
 
@@ -224,4 +224,28 @@ test('seminar comments.jsonl records match the corpus schema', () => {
             text:'hi', username:'bob', created:'2025-11-03T18:22:10Z', likes:0, reply_count:0,
             run_id:'run-1', retrieved_at:'2025-12-08T14:00:00Z'}
     ]);
+});
+
+test('hashtag candidates merge hashtags per video and keep the TikTok item', () => {
+    const {hashtagCandidates, summarizeItems} = loadPopup();
+    const row = (id, tag, ts, extra = {}) => ({item_id:id, candidate_hashtag:tag, timestamp_collected:ts,
+        source_platform:'tiktok.com', download_status:'not_applicable', data:{_tt_type:'video', id, desc:`v${ts}`, ...extra}});
+    const items = [row('1', 'afd', 1765202400000), row('1', 'cdu', 1765202460000), row('2', 'afd', 1765202400000),
+        {item_id:'c', source_platform:'tiktok.com', download_status:'not_applicable', data:{_tt_type:'comment', cid:'c'}},
+        {item_id:'3', source_platform:'tiktok.com', download_status:'complete', data:{_tt_type:'video', id:'3'}}];
+    const result = JSON.parse(JSON.stringify(hashtagCandidates(items)));
+    assert.deepEqual(result.map(r => [r.post_id, r.matched_hashtags, r.post.desc, r.post._tt_type]),
+        [['1', ['afd', 'cdu'], 'v1765202460000', undefined], ['2', ['afd'], 'v1765202400000', undefined]]);
+    assert.deepEqual([result[0].first_collected_at, result[0].last_collected_at], ['2025-12-08T14:00:00Z', '2025-12-08T14:01:00Z']);
+    const summary = JSON.parse(JSON.stringify(summarizeItems(items)));
+    assert.deepEqual([summary.counts.candidates, summary.counts.tiktok, summary.counts.comments, summary.downloads.complete, summary.downloads.unknown],
+        [2, 1, 1, 1, 0]);
+});
+
+test('loader summary describes a hashtag run', () => {
+    const {loaderSummary} = loadPopup();
+    const summary = loaderSummary({state:'running', job:'hashtag', hashtag:'bundestag', mode:'api', videos:300, total:120000,
+        saved:300, requests:10, startedAt:0, now:60000});
+    assert.equal(summary.counts, 'Direct · 300 videos for #bundestag (TikTok count ~120,000) · 300 saved');
+    assert.equal(summary.rate, '1 min 0 s · 300/min · 10 requests');
 });

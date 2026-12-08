@@ -1,4 +1,7 @@
-/* Loads the open TikTok video's metadata and all of its comments.
+/* Loads data for the open TikTok page so the extension can capture it:
+ * - on a video page, the video's metadata and all of its comments;
+ * - on a hashtag page (/tag/<name>), every video TikTok lists for the hashtag
+ *   (stored as sampling candidates by the extension).
  *
  * Two modes:
  * - API (fast): request TikTok's video detail, comment and reply endpoints
@@ -22,6 +25,7 @@
     // data-e2e attributes are TikTok's test hooks and are the most stable choice;
     // the reply-button container is matched by its generated class-name stem.
     const SELECTORS = {
+        hashtagVideo: '[data-e2e="challenge-item"]',
         topComment: '[data-e2e="comment-level-1"]',
         reply: '[data-e2e="comment-level-2"]',
         openComments: '[data-e2e="comment-icon"]',
@@ -34,10 +38,15 @@
     const VIDEO_DETAIL = '/api/item/detail/';
     const COMMENT_LIST = '/api/comment/list/';
     const REPLY_LIST = '/api/comment/list/reply/';
+    const CHALLENGE_DETAIL = '/api/challenge/detail/';
+    const CHALLENGE_ITEMS = '/api/challenge/item_list/';
     const PAGE_SIZE = 50;
+    const HASHTAG_PAGE_SIZE = 30;
     // Query parameters that are per-request or signatures; everything else is
-    // copied from the page's own most recent comment request.
-    const PER_REQUEST_PARAMS = new Set(['X-Bogus', 'X-Gnarly', '_signature', 'cursor', 'count', 'aweme_id', 'item_id', 'itemId', 'comment_id']);
+    // copied from the page's own most recent comment or hashtag request.
+    const PER_REQUEST_PARAMS = new Set(['X-Bogus', 'X-Gnarly', '_signature', 'cursor', 'count', 'aweme_id', 'item_id',
+        'itemId', 'comment_id', 'challengeID', 'challengeName']);
+    const PAGE_REQUEST = /\/api\/(?:comment\/list|challenge\/item_list)\//;
     const RETRIES = 2;
     const REFUSED = 'TikTok stopped answering (rate limit or captcha). Wait a while, then start again.';
 
@@ -84,7 +93,8 @@
                 try { page = await env.fetchPage(path, params); } catch (_) { /* treated as a refusal */ }
                 let data = null;
                 try { data = page && page.text ? JSON.parse(page.text) : null; } catch (_) { /* refusal */ }
-                if (data && typeof data === 'object' && (data.status_code == null || Number(data.status_code) === 0)) {
+                const code = data && typeof data === 'object' ? (data.status_code != null ? data.status_code : data.statusCode) : 1;
+                if (data && typeof data === 'object' && (code == null || Number(code) === 0)) {
                     await deliver(page);
                     return data;
                 }
@@ -130,7 +140,7 @@
                         if (reason) return finish(stopState(reason), reason);
                     }
                 }
-                if (status.comments >= options.maxComments) return finish('done', 'Reached the comment limit.');
+                if (status.comments >= options.max) return finish('done', 'Reached the comment limit.');
                 const next = Number(page.cursor);
                 if (!page.has_more || !(next > cursor)) return finish('done', 'All comments loaded.');
                 cursor = next;
@@ -142,33 +152,75 @@
             }
         }
 
-        async function runScroll(options, startPath) {
+        // What scrolling loads and counts, per job. The first key is the one
+        // the limit applies to.
+        const SCROLL_JOBS = {
+            comments: {keys: ['comments', 'replies'], noun: 'comments', limit: 'Reached the comment limit.',
+                prepare: () => { if (env.counts().comments === 0) env.openComments(); },
+                step: options => { if (options.includeReplies) env.expandReplies(); env.scroll(); }},
+            hashtag: {keys: ['videos'], noun: 'videos', limit: 'Reached the video limit.', prepare: () => {}, step: () => env.scrollPage()}
+        };
+
+        async function runScroll(job, options, startPath) {
             let stalls = 0;
-            if (env.counts().comments === 0) env.openComments();
+            job.prepare();
             while (!stopRequested) {
                 if (env.path() !== startPath) return finish('stopped', 'The page changed, so loading stopped.');
                 const before = env.counts();
-                if (before.comments >= options.maxComments) return finish('done', 'Reached the comment limit.');
-                if (options.includeReplies) env.expandReplies();
-                env.scroll();
+                if (before[job.keys[0]] >= options.max) return finish('done', job.limit);
+                job.step(options);
                 await env.sleep(env.delay());
                 const after = env.counts();
-                update({comments: after.comments, replies: after.replies});
+                update(Object.fromEntries(job.keys.map(key => [key, after[key]])));
                 // Only growth resets the stall counter: a button that does
                 // nothing when clicked must not keep the loop alive forever.
-                stalls = after.comments > before.comments || after.replies > before.replies ? 0 : stalls + 1;
+                stalls = job.keys.some(key => after[key] > before[key]) ? 0 : stalls + 1;
                 if (stalls >= STALL_ROUNDS) {
-                    return finish('done', 'No more comments appeared. If TikTok shows a captcha, solve it and start again.');
+                    return finish('done', `No more ${job.noun} appeared. If TikTok shows a captcha, solve it and start again.`);
                 }
             }
             finish('stopped', 'Stopped.');
         }
 
+        // TikTok's hashtag video list is ranked and capped by TikTok; "total"
+        // is its overall video count for the hashtag, usually far higher.
+        async function runHashtag(tag, options, startPath) {
+            let info = env.challengeInfo();
+            if (!info) {
+                const detail = await request(CHALLENGE_DETAIL, {challengeName: tag});
+                const challenge = detail && detail.challengeInfo;
+                if (challenge && challenge.challenge && challenge.challenge.id != null) {
+                    info = {id: String(challenge.challenge.id), total: videoCount(challenge)};
+                }
+            }
+            let page = info ? await request(CHALLENGE_ITEMS, {challengeID: info.id, cursor: 0, count: HASHTAG_PAGE_SIZE}) : null;
+            if (!page) {
+                update({mode: 'scroll', message: 'Direct loading was refused; scrolling the hashtag page instead…'});
+                return runScroll(SCROLL_JOBS.hashtag, options, startPath);
+            }
+            update({mode: 'api', total: info.total, message: `Collecting videos for #${tag}…`});
+            let cursor = 0;
+            for (;;) {
+                update({videos: status.videos + (Array.isArray(page.itemList) ? page.itemList.length : 0)});
+                if (status.videos >= options.max) return finish('done', 'Reached the video limit.');
+                const next = Number(page.cursor);
+                if (!page.hasMore || !(next > cursor)) return finish('done', `TikTok lists no more videos for #${tag}.`);
+                cursor = next;
+                await env.sleep(env.apiDelay());
+                const reason = interrupted(startPath);
+                if (reason) return finish(stopState(reason), reason);
+                page = await request(CHALLENGE_ITEMS, {challengeID: info.id, cursor, count: HASHTAG_PAGE_SIZE});
+                if (!page) return finish('done', REFUSED);
+            }
+        }
+
         async function run(rawOptions, startPath) {
             const options = {
-                maxComments: Number(rawOptions.maxComments) > 0 ? Number(rawOptions.maxComments) : Infinity,
+                max: Number(rawOptions.max) > 0 ? Number(rawOptions.max) : Infinity,
                 includeReplies: rawOptions.includeReplies !== false
             };
+            const tag = env.hashtag();
+            if (tag) return runHashtag(tag, options, startPath);
             const videoId = env.videoId();
             if (videoId) {
                 // The video's own metadata, so it is captured even when the page
@@ -188,14 +240,15 @@
                 return runApi(videoId, first, options, startPath);
             }
             update({mode: 'scroll', message: 'Direct loading was refused; scrolling the comments instead…'});
-            return runScroll(options, startPath);
+            return runScroll(SCROLL_JOBS.comments, options, startPath);
         }
 
         function begin(message) {
             stopRequested = false;
             running = true;
             runPath = env.path();
-            status = {state: 'running', mode: null, videoId: env.videoId(), comments: 0, replies: 0, total: null,
+            status = {state: 'running', job: env.hashtag() ? 'hashtag' : 'comments', mode: null, videoId: env.videoId(),
+                hashtag: env.hashtag(), videos: 0, comments: 0, replies: 0, total: null,
                 saved: 0, requests: 0, retries: 0, startedAt: env.now(), endedAt: null, lastError: null, message: 'Starting…'};
             run(message.options || {}, runPath)
                 .catch(error => finish('error', String(error && error.message || error)))
@@ -224,6 +277,12 @@
         return {command};
     }
 
+    function videoCount(challengeInfo) {
+        const stats = challengeInfo.statsV2 || challengeInfo.stats || {};
+        const count = Number(stats.videoCount);
+        return Number.isFinite(count) && count > 0 ? count : null;
+    }
+
     function domEnv(document, window) {
         const all = selector => Array.from(document.querySelectorAll(selector));
 
@@ -242,7 +301,7 @@
             let latest = null;
             try {
                 for (const entry of window.performance.getEntriesByType('resource')) {
-                    if (String(entry.name).includes(COMMENT_LIST)) latest = entry.name;
+                    if (PAGE_REQUEST.test(String(entry.name))) latest = entry.name;
                 }
                 if (latest) {
                     for (const [key, value] of new URL(latest).searchParams) {
@@ -262,6 +321,19 @@
             now: () => Date.now(),
             path: () => window.location.pathname,
             videoId: () => (window.location.pathname.match(/^\/@[^/]+\/(?:video|photo)\/(\d+)/) || [])[1] || null,
+            hashtag() {
+                const match = window.location.pathname.match(/^\/tag\/([^/]+)/);
+                try { return match ? decodeURIComponent(match[1]).toLowerCase() : null; } catch (_) { return null; }
+            },
+            // The tag page embeds the challenge ID in its rehydration data.
+            challengeInfo() {
+                try {
+                    const script = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
+                    const scope = JSON.parse(script.textContent).__DEFAULT_SCOPE__;
+                    const info = scope['webapp.challenge-detail'].challengeInfo;
+                    return info.challenge.id != null ? {id: String(info.challenge.id), total: videoCount(info)} : null;
+                } catch (_) { return null; }
+            },
             async fetchPage(path, params) {
                 const url = new URL(path, window.location.origin);
                 for (const [key, value] of Object.entries(Object.assign(pageParams(), params))) url.searchParams.set(key, String(value));
@@ -270,7 +342,8 @@
                 return {url: url.href, text: await response.text()};
             },
             deliver: (url, text) => browser.runtime.sendMessage({type: 'tidal-loader-page', url, body: text}),
-            counts: () => ({comments: all(SELECTORS.topComment).length, replies: all(SELECTORS.reply).length}),
+            counts: () => ({comments: all(SELECTORS.topComment).length, replies: all(SELECTORS.reply).length,
+                videos: all(SELECTORS.hashtagVideo).length}),
             openComments() {
                 const button = document.querySelector(SELECTORS.openComments);
                 if (button) button.click();
@@ -293,6 +366,7 @@
                 else window.scrollTo(0, document.documentElement.scrollHeight);
                 if (last) last.scrollIntoView({block: 'end'});
             },
+            scrollPage: () => window.scrollTo(0, document.documentElement.scrollHeight),
             // Jittered pauses: short between API pages, human-paced for scrolling.
             apiDelay: () => 300 + Math.random() * 400,
             delay: () => 1200 + Math.random() * 1000,
