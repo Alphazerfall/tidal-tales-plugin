@@ -9,7 +9,8 @@ window.zeeschuimer = {
     modules: {}, session: null, tab_url_map: {}, queue: Promise.resolve(), download_jobs: new Map(),
     capture_settings: null, capture_revision: 0, settings_queue: Promise.resolve(),
     capture_defaults: {paused: false,
-        modules: {stories: true, posts: true, reels: true, tiktok: true, comments: true},
+        // Instagram is opt-in in this TikTok-focused variant.
+        modules: {stories: false, posts: false, reels: false, tiktok: true, comments: true},
         // TikTok options: capture only the video in the address bar (not feeds,
         // suggestions or preloads), and start the comment loader when one opens.
         options: {openVideoOnly: true, autoLoadComments: true}},

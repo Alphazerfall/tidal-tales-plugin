@@ -44,7 +44,7 @@ test('navigation index increments and ignores subframes',async()=>{
 });
 test('concurrent responses deduplicate IDs per platform without dropping later modules',async()=>{
     const {zs,tables,downloads}=harness();await zs.ready;
-    await zs.setCaptureSettings({options:{openVideoOnly:false}});
+    await zs.setCaptureSettings({modules:{posts:true},options:{openVideoOnly:false}});
     zs.register_module('Instagram','instagram.com',()=>[{id:'123',_tt_type:'post'}]);
     zs.register_module('TikTok','tiktok.com',()=>[{id:'123',_tt_type:'video'}]);
     const parse=()=>zs.parse_request('{}','https://www.instagram.com/','https://www.instagram.com/graphql/query',2);
@@ -62,6 +62,7 @@ test('response is forwarded and disconnected before asynchronous parsing',async(
 });
 test('detail response enriches an existing row and queues another save',async()=>{
     const {zs,tables,downloads}=harness();await zs.ready;
+    await zs.setCaptureSettings({modules:{posts:true}});
     let item={id:'123',_tt_type:'post',caption:{text:'caption'},video_versions:[]};
     zs.register_module('Posts','instagram.com',()=>[item]);
     const parse=()=>zs.parse_request('{}','https://www.instagram.com/','https://www.instagram.com/graphql/query',2);
@@ -73,16 +74,16 @@ test('detail response enriches an existing row and queues another save',async()=
     assert.equal(tables.items.rows[0].data.video_versions.length,1);
 });
 
-test('capture settings default on, merge partial updates, and survive restart',async()=>{
+test('capture settings default to TikTok only, merge partial updates, and survive restart',async()=>{
     const first=harness();await first.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await first.zs.getCaptureSettings())), {
-        paused:false,modules:{stories:true,posts:true,reels:true,tiktok:true,comments:true},
+        paused:false,modules:{stories:false,posts:false,reels:false,tiktok:true,comments:true},
         options:{openVideoOnly:true,autoLoadComments:true}
     });
-    await first.zs.setCaptureSettings({modules:{reels:false},options:{autoLoadComments:false}});
+    await first.zs.setCaptureSettings({modules:{reels:true},options:{autoLoadComments:false}});
     const second=harness({tables:first.tables});await second.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await second.zs.getCaptureSettings())), {
-        paused:false,modules:{stories:true,posts:true,reels:false,tiktok:true,comments:true},
+        paused:false,modules:{stories:false,posts:false,reels:true,tiktok:true,comments:true},
         options:{openVideoOnly:true,autoLoadComments:false}
     });
     await assert.rejects(second.zs.setCaptureSettings({options:{unknown:true}}),/Invalid capture option setting/);
@@ -90,7 +91,7 @@ test('capture settings default on, merge partial updates, and survive restart',a
 
 test('Instagram item switches filter parser results before storage and downloads',async()=>{
     const {zs,tables,downloads}=harness();await zs.ready;
-    await zs.setCaptureSettings({modules:{stories:false,reels:false}});
+    await zs.setCaptureSettings({modules:{stories:false,posts:true,reels:false}});
     zs.register_module('Instagram','instagram.com',()=>[
         {id:'story',_tt_type:'story'},{id:'post',_tt_type:'post'},{id:'reel',_tt_type:'reel'}
     ]);
