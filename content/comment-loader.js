@@ -51,6 +51,7 @@
     const PAGE_REQUEST = /\/api\/(?:comment\/list|challenge\/item_list)\//;
     const RETRIES = 2;
     const PAGE_REQUEST_WAIT_S = 10;
+    const PAGE_GET_TIMEOUT_MS = 15000;
     // Share of TikTok's comment count that counts as complete; the count is
     // cached by TikTok and includes comments it no longer serves.
     const COMPLETE_SHARE = 0.98;
@@ -290,9 +291,9 @@
                 // got it from an earlier (filtered) feed or profile response. Its
                 // comment count is the collection target. A refusal here only
                 // matters for the comments below.
+                update({requests: status.requests + 1, message: 'Loading the video details…'});
                 try {
                     const page = await env.fetchPage(VIDEO_DETAIL, {itemId: videoId});
-                    update({requests: status.requests + 1});
                     if (page && page.text) {
                         await deliver(page);
                         update({total: commentCount(JSON.parse(page.text).itemInfo.itemStruct)});
@@ -345,8 +346,10 @@
                 // reloading): finish the current run, then start the new one.
                 else if (env.path() !== runPath) { stopRequested = true; pendingStart = message; }
             } else if (action === 'stop' && running) {
+                // Takes effect at the next check, after the current request.
                 stopRequested = true;
                 pendingStart = null;
+                update({message: 'Stopping…'});
             }
             return Object.assign({}, status, {now: env.now()});
         }
@@ -433,15 +436,24 @@
         // way. ponytail: assumes the hook is on XMLHttpRequest; if TikTok moves
         // it to fetch only, call the page's fetch here instead.
         const PageXHR = window.wrappedJSObject && window.wrappedJSObject.XMLHttpRequest;
-        function pageGet(url) {
-            return new Promise((resolve, reject) => {
-                const xhr = new PageXHR();
-                xhr.open('GET', url);
-                xhr.withCredentials = true;
-                xhr.addEventListener('load', () => resolve({status: xhr.status, text: String(xhr.responseText || '')}));
-                xhr.addEventListener('error', () => reject(new Error('network error')));
-                xhr.send();
-            });
+        // Polled instead of event listeners: callbacks handed to the page's
+        // (wrapped) XMLHttpRequest were never called back, which left the
+        // loader hanging. The timeout keeps a lost request from blocking it.
+        async function pageGet(url) {
+            const xhr = new PageXHR();
+            xhr.open('GET', url);
+            xhr.withCredentials = true;
+            xhr.send();
+            const deadline = Date.now() + PAGE_GET_TIMEOUT_MS;
+            while (xhr.readyState !== 4) {
+                if (Date.now() > deadline) {
+                    try { xhr.abort(); } catch (_) { /* already gone */ }
+                    throw new Error('no answer within 15 s');
+                }
+                await new Promise(resolve => setTimeout(resolve, 100));
+            }
+            if (!xhr.status) throw new Error('network error');
+            return {status: xhr.status, text: String(xhr.responseText || '')};
         }
         // Without wrappedJSObject: content.fetch sends with the page's origin,
         // a plain content-script fetch would carry the extension's.

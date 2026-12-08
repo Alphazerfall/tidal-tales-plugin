@@ -166,7 +166,8 @@ test('API mode respects the limit, skips replies, and stops on request', async (
     const second = factory()(endless);
     second.command({action: 'start', options: {includeReplies: false}});
     await new Promise(resolve => setImmediate(resolve));
-    second.command({action: 'stop'});
+    // The click is acknowledged at once, even if a request is still open.
+    assert.equal(second.command({action: 'stop'}).message, 'Stopping…');
     assert.equal((await settle(second)).state, 'stopped');
 });
 
