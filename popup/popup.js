@@ -592,15 +592,27 @@ function loaderSummary(status) {
         if (status.retries) rate += ` · ${number(status.retries)} retries`;
         return {counts, rate};
     }
+    // TikTok's comment count includes replies, so both count toward it.
+    const fraction = status.total ? Math.min(1, loaded / status.total) : null;
     let counts = `${mode} · ${number(status.comments)} comments + ${number(status.replies)} replies`;
-    if (status.total) counts += ` of ~${number(status.total)}`;
+    if (status.total) counts += ` of ~${number(status.total)} (${Math.floor(fraction * 100)}%)`;
     if (status.mode === 'api') counts += ` · ${number(status.saved)} saved`;
+    if (status.pass === 2) counts += ' · second pass';
     let rate = `${formatDuration(elapsed)} · ${number(Math.round(perMinute))}/min · ${number(status.requests)} requests`;
     if (status.retries) rate += ` · ${number(status.retries)} retries`;
     if (status.state === 'running' && status.total > loaded && perMinute > 0) {
         rate += ` · ~${formatDuration((status.total - loaded) / perMinute * 60000)} left`;
     }
-    return {counts, rate};
+    return {counts, rate, fraction};
+}
+
+// A native progress bar; hidden when the target is unknown.
+function setProgress(id, fraction) {
+    const bar = document.getElementById(id);
+    bar.hidden = fraction == null;
+    if (fraction == null) return;
+    bar.value = fraction;
+    bar.textContent = `${Math.floor(fraction * 100)}%`;
 }
 
 function renderLoader() {
@@ -627,6 +639,7 @@ function renderLoader() {
         line.textContent = text || '';
         line.hidden = !text;
     }
+    setProgress('loader-progress', summary ? summary.fraction : null);
 }
 
 async function refreshLoader() {
@@ -680,7 +693,8 @@ function batchSummary(status) {
     }
     if (status.waitUntil && status.waitUntil > status.now) parts.push(`waiting ${formatDuration(status.waitUntil - status.now)}`);
     if (status.message) parts.push(status.message);
-    return {progress, detail: parts.join(' · ')};
+    const fraction = status.total ? (status.done + status.failed) / status.total : null;
+    return {progress, detail: parts.join(' · '), fraction};
 }
 
 function renderBatch() {
@@ -690,6 +704,7 @@ function renderBatch() {
         line.textContent = text || '';
         line.hidden = !text;
     }
+    setProgress('batch-progress', summary ? summary.fraction : null);
     const running = Boolean(batchStatus && batchStatus.state === 'running');
     const toggle = document.getElementById('batch-toggle');
     toggle.textContent = running ? 'Pause batch' : batchStatus && batchStatus.state === 'paused' ? 'Resume batch' : 'Start batch';

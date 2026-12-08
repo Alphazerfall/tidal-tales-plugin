@@ -47,6 +47,8 @@ button:focus-visible, input:focus-visible, a:focus-visible, summary:focus-visibl
 .batch textarea { width: 100%; font: 11px/1.4 ui-monospace, monospace; border: 1px solid #c9d3d8; border-radius: 6px; padding: 6px; resize: vertical; }
 .batch-buttons { display: flex; gap: 8px; margin: 6px 0 8px; }
 .batch-buttons button { flex: 1; }
+progress { display: block; width: 100%; height: 8px; margin: 2px 0 6px; accent-color: #b8561a; }
+progress[hidden] { display: none; }
 .loader-line { margin: 0 0 4px; font-size: 11px; font-variant-numeric: tabular-nums; }
 .loader-options { display: flex; justify-content: space-between; align-items: center; gap: 10px; font-size: 12px; }
 .loader-options input[type=number] { width: 72px; margin-left: 4px; font: inherit; padding: 3px 5px; border: 1px solid #c9d3d8; border-radius: 5px; }

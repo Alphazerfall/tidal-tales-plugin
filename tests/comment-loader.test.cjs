@@ -19,6 +19,7 @@ function fakeEnv({total = 50, perScroll = 20, replies = 0} = {}) {
         videoId: () => null,
         hashtag: () => null,
         challengeInfo: () => null,
+        pageCommentCount: () => null,
         scrollPage: () => { env.rounds++; env.videos = Math.min(total, (env.videos || 0) + perScroll); },
         fetchPage: async () => null,
         delivered: [],
@@ -37,24 +38,33 @@ function fakeEnv({total = 50, perScroll = 20, replies = 0} = {}) {
     return env;
 }
 
-// A fake comment API: `total` top-level comments, every third one with `replies` replies.
-function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50} = {}) {
+// A fake comment API: `total` top-level comments, every third one with
+// `replies` replies. The video detail announces `announced` comments (by
+// default exactly what exists). `firstWalkStopsAt` ends the first walk of the
+// top-level list early, as TikTok sometimes does.
+function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, announced, firstWalkStopsAt = Infinity} = {}) {
     const env = fakeEnv();
+    const count = announced !== undefined ? announced : total + Math.ceil(total / 3) * replies;
     env.videoId = () => '700';
     env.requests = [];
+    let walks = 0;
     const page = (path, data) => ({url: path, text: JSON.stringify(data)});
     env.fetchPage = async (path, params) => {
-        if (path === '/api/item/detail/') return page(path, {statusCode: 0, itemInfo: {itemStruct: {id: '700'}}});
+        if (path === '/api/item/detail/') {
+            return page(path, {statusCode: 0, itemInfo: {itemStruct: {id: '700', stats: {commentCount: count}}}});
+        }
         env.requests.push([path, params]);
         if (env.requests.length > failAfter) return null;
         const cursor = Number(params.cursor);
         if (path.endsWith('/reply/')) {
             const n = Math.min(pageSize, replies - cursor);
-            return page(path, {status_code: 0, comments: Array.from({length: n}, (_, i) => ({cid: `r${cursor + i}`})),
+            return page(path, {status_code: 0, comments: Array.from({length: n}, (_, i) => ({cid: `${params.comment_id}-r${cursor + i}`})),
                 cursor: cursor + n, has_more: cursor + n < replies ? 1 : 0});
         }
-        const n = Math.min(pageSize, total - cursor);
-        return page(path, {status_code: 0, total: total + 40 * replies, cursor: cursor + n, has_more: cursor + n < total ? 1 : 0,
+        if (cursor === 0) walks++;
+        const end = walks === 1 ? Math.min(total, firstWalkStopsAt) : total;
+        const n = Math.max(0, Math.min(pageSize, end - cursor));
+        return page(path, {status_code: 0, total: count, cursor: cursor + n, has_more: cursor + n < end ? 1 : 0,
             comments: Array.from({length: n}, (_, i) => ({cid: String(cursor + i), reply_comment_total: (cursor + i) % 3 ? 0 : replies}))});
     };
     return env;
@@ -233,4 +243,47 @@ test('hashtag job looks up the challenge ID, honours the limit, and falls back t
     const fallback = await settle(second);
     assert.deepEqual([fallback.mode, fallback.videos], ['scroll', 45]);
     assert.match(fallback.message, /No more videos appeared/);
+});
+
+test('a short first pass triggers a second pass that fills the gap', async () => {
+    const env = apiEnv({total: 120, replies: 0, firstWalkStopsAt: 100});
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    const status = await settle(loader);
+    assert.deepEqual([status.comments, status.total, status.pass, status.message], [120, 120, 2, 'All comments loaded.']);
+    // The second walk starts from the top again; already-seen comments are not double-counted.
+    assert.deepEqual(env.requests.map(([, params]) => params.cursor), [0, 50, 0, 50, 100]);
+});
+
+test('a persistent gap is reported as coverage, and limits skip the second pass', async () => {
+    const env = apiEnv({total: 100, replies: 0, announced: 130});
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    const status = await settle(loader);
+    assert.equal(status.comments, 100);
+    assert.match(status.message, /^Loaded 100 of 130 \(76%\)\. TikTok did not return the rest/);
+
+    const limited = apiEnv({total: 100, replies: 0, announced: 130});
+    const second = factory()(limited);
+    second.command({action: 'start', options: {max: 1000}});
+    await settle(second);
+    assert.equal(limited.requests.length, 2);
+});
+
+test('the comment target falls back to the page when the detail request fails', async () => {
+    const env = apiEnv({total: 10});
+    const original = env.fetchPage;
+    env.fetchPage = async (path, params) => path === '/api/item/detail/' ? null : original(path, params);
+    env.pageCommentCount = () => 1308;
+    const loader = factory()(env);
+    loader.command({action: 'start', options: {includeReplies: false}});
+    assert.equal((await settle(loader)).total, 1308);
+});
+
+test('visible comment counts are parsed in English and German formats', () => {
+    const context = {};
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'content', 'comment-loader.js'), 'utf8'), context);
+    const parse = context.tidalParseCount;
+    assert.deepEqual(['1308', '1.308', '14.1K', '1,2 Tsd.', '2 Mio.', '1308 Kommentare', ''].map(parse),
+        [1308, 1308, 14100, 1200, 2000000, 1308, null]);
 });

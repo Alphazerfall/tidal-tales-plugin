@@ -191,10 +191,14 @@ test('loader summary reports progress, rate, and remaining time', () => {
     assert.equal(loaderSummary(null), null);
     const running = loaderSummary({state:'running', mode:'api', comments:300, replies:100, total:1300, saved:401,
         requests:12, retries:1, startedAt:0, now:120000});
-    assert.equal(running.counts, 'Direct · 300 comments + 100 replies of ~1,300 · 401 saved');
+    assert.equal(running.counts, 'Direct · 300 comments + 100 replies of ~1,300 (30%) · 401 saved');
+    assert.equal(Math.round(running.fraction * 1000), 308);
+    assert.equal(loaderSummary({state:'running', mode:'api', comments:1, replies:0, total:1, startedAt:0, now:1, pass:2}).counts,
+        'Direct · 1 comments + 0 replies of ~1 (100%) · 0 saved · second pass');
     assert.equal(running.rate, '2 min 0 s · 200/min · 12 requests · 1 retries · ~4 min 30 s left');
     const done = loaderSummary({state:'done', mode:'scroll', comments:40, replies:0, requests:0, startedAt:0, endedAt:30000, now:90000});
     assert.equal(done.counts, 'Scrolling · 40 comments + 0 replies');
+    assert.equal(done.fraction, null);
     assert.equal(done.rate, '30 s · 80/min · 0 requests');
 });
 

@@ -27,6 +27,7 @@
     const SELECTORS = {
         hashtagVideo: '[data-e2e="challenge-item"]',
         topComment: '[data-e2e="comment-level-1"]',
+        commentCount: '[data-e2e="comment-count"], [data-e2e="browse-comment-count"]',
         reply: '[data-e2e="comment-level-2"]',
         openComments: '[data-e2e="comment-icon"]',
         replyButtonArea: '[class*="ViewRepliesContainer"], [class*="ReplyActionContainer"], [class*="ViewMoreReplies"]'
@@ -48,6 +49,9 @@
         'itemId', 'comment_id', 'challengeID', 'challengeName']);
     const PAGE_REQUEST = /\/api\/(?:comment\/list|challenge\/item_list)\//;
     const RETRIES = 2;
+    // Share of TikTok's comment count that counts as complete; the count is
+    // cached by TikTok and includes comments it no longer serves.
+    const COMPLETE_SHARE = 0.98;
     const REFUSED = 'TikTok stopped answering (rate limit or captcha). Wait a while, then start again.';
 
     // Scroll rounds without new comments before the list counts as finished. A
@@ -108,6 +112,34 @@
             return null;
         }
 
+        // Unique IDs seen in this run. Passes overlap, and TikTok embeds a
+        // preview reply in its parent comment, so page lengths overcount.
+        let topIds = new Set();
+        let threads = new Map();
+
+        function thread(parentId) {
+            if (!threads.has(parentId)) threads.set(parentId, new Set());
+            return threads.get(parentId);
+        }
+
+        function countPage(comments, parentId) {
+            for (const comment of Array.isArray(comments) ? comments : []) {
+                if (!comment || comment.cid == null) continue;
+                if (parentId) { thread(parentId).add(String(comment.cid)); continue; }
+                topIds.add(String(comment.cid));
+                for (const reply of Array.isArray(comment.reply_comment) ? comment.reply_comment : []) {
+                    if (reply && reply.cid != null) thread(String(comment.cid)).add(String(reply.cid));
+                }
+            }
+            let replies = 0;
+            for (const ids of threads.values()) replies += ids.size;
+            update({comments: topIds.size, replies});
+        }
+
+        function collected() {
+            return status.comments + status.replies;
+        }
+
         async function loadReplies(videoId, commentId, startPath) {
             let cursor = 0;
             for (;;) {
@@ -116,7 +148,7 @@
                 if (reason) return reason;
                 const page = await request(REPLY_LIST, {item_id: videoId, comment_id: commentId, cursor, count: PAGE_SIZE});
                 if (!page) return REFUSED;
-                update({replies: status.replies + (Array.isArray(page.comments) ? page.comments.length : 0)});
+                countPage(page.comments, commentId);
                 const next = Number(page.cursor);
                 if (!page.has_more || !(next > cursor)) return null;
                 cursor = next;
@@ -127,29 +159,55 @@
             return reason === 'Stopped.' ? 'stopped' : 'done';
         }
 
-        async function runApi(videoId, first, options, startPath) {
+        // One walk through the top-level list, loading the reply threads that
+        // `wantReplies` selects. Returns null when the list ended, otherwise
+        // the reason it stopped early.
+        async function walkComments(videoId, first, options, startPath, wantReplies) {
             let page = first;
             let cursor = 0;
             for (;;) {
                 const comments = Array.isArray(page.comments) ? page.comments : [];
-                update({comments: status.comments + comments.length});
+                countPage(comments, null);
                 if (options.includeReplies) {
                     for (const comment of comments) {
-                        if (!(Number(comment && comment.reply_comment_total) > 0) || comment.cid == null) continue;
+                        const expected = Number(comment && comment.reply_comment_total) || 0;
+                        if (!expected || comment.cid == null || !wantReplies(String(comment.cid), expected)) continue;
                         const reason = await loadReplies(videoId, String(comment.cid), startPath);
-                        if (reason) return finish(stopState(reason), reason);
+                        if (reason) return reason;
                     }
                 }
-                if (status.comments >= options.max) return finish('done', 'Reached the comment limit.');
+                if (status.comments >= options.max) return 'Reached the comment limit.';
                 const next = Number(page.cursor);
-                if (!page.has_more || !(next > cursor)) return finish('done', 'All comments loaded.');
+                if (!page.has_more || !(next > cursor)) return null;
                 cursor = next;
                 await env.sleep(env.apiDelay());
                 const reason = interrupted(startPath);
-                if (reason) return finish(stopState(reason), reason);
+                if (reason) return reason;
                 page = await request(COMMENT_LIST, {aweme_id: videoId, cursor, count: PAGE_SIZE});
-                if (!page) return finish('done', REFUSED);
+                if (!page) return REFUSED;
             }
+        }
+
+        function incomplete() {
+            return Boolean(status.total) && collected() < status.total * COMPLETE_SHARE;
+        }
+
+        // TikTok's comment count includes replies. If the first pass falls
+        // short, a second pass re-reads the list (new or reordered comments)
+        // and every reply thread that returned fewer replies than announced.
+        async function runApi(videoId, first, options, startPath) {
+            let reason = await walkComments(videoId, first, options, startPath, () => true);
+            if (!reason && options.includeReplies && options.max === Infinity && incomplete()) {
+                update({pass: 2, message: 'Checking for comments missed in the first pass…'});
+                await env.sleep(env.apiDelay());
+                const again = await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE});
+                reason = again ? await walkComments(videoId, again, options, startPath,
+                    (parentId, expected) => thread(parentId).size < expected) : REFUSED;
+            }
+            if (reason) return finish(stopState(reason), reason);
+            if (!incomplete()) return finish('done', 'All comments loaded.');
+            finish('done', `Loaded ${collected()} of ${status.total} (${Math.floor(collected() / status.total * 100)}%). ` +
+                'TikTok did not return the rest; these are probably deleted, hidden or filtered comments.');
         }
 
         // What scrolling loads and counts, per job. The first key is the one
@@ -224,19 +282,24 @@
             const videoId = env.videoId();
             if (videoId) {
                 // The video's own metadata, so it is captured even when the page
-                // got it from an earlier (filtered) feed or profile response.
-                // A refusal here only matters for the comments below.
+                // got it from an earlier (filtered) feed or profile response. Its
+                // comment count is the collection target. A refusal here only
+                // matters for the comments below.
                 try {
                     const page = await env.fetchPage(VIDEO_DETAIL, {itemId: videoId});
                     update({requests: status.requests + 1});
-                    if (page && page.text) await deliver(page);
+                    if (page && page.text) {
+                        await deliver(page);
+                        update({total: commentCount(JSON.parse(page.text).itemInfo.itemStruct)});
+                    }
                 } catch (_) { /* optional */ }
+                if (!status.total) update({total: env.pageCommentCount(videoId)});
             }
             const first = videoId ? await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE}) : null;
             if (first) {
                 const total = Number(first.total);
-                update({mode: 'api', total: Number.isFinite(total) && total > 0 ? total : null,
-                    message: 'Loading comments directly from TikTok…'});
+                if (!status.total && Number.isFinite(total) && total > 0) update({total});
+                update({mode: 'api', message: 'Loading comments directly from TikTok…'});
                 return runApi(videoId, first, options, startPath);
             }
             update({mode: 'scroll', message: 'Direct loading was refused; scrolling the comments instead…'});
@@ -250,6 +313,8 @@
             status = {state: 'running', job: env.hashtag() ? 'hashtag' : 'comments', mode: null, videoId: env.videoId(),
                 hashtag: env.hashtag(), videos: 0, comments: 0, replies: 0, total: null,
                 saved: 0, requests: 0, retries: 0, startedAt: env.now(), endedAt: null, lastError: null, message: 'Starting…'};
+            topIds = new Set();
+            threads = new Map();
             run(message.options || {}, runPath)
                 .catch(error => finish('error', String(error && error.message || error)))
                 .finally(() => {
@@ -275,6 +340,26 @@
         }
 
         return {command};
+    }
+
+    // TikTok's comment count for a video item (stats or statsV2), or null.
+    function commentCount(item) {
+        const stats = item && (item.statsV2 || item.stats) || {};
+        const count = Number(stats.commentCount);
+        return Number.isFinite(count) && count > 0 ? count : null;
+    }
+
+    // Reads "1308", "1,308", "14.1K", "1,2 Tsd." or "2 Mio." as a number.
+    function parseCount(text) {
+        // A unit only counts when no other letter follows ("1308 Kommentare").
+        const match = String(text || '').replace(/\s+/g, ' ').match(/(\d+(?:[.,]\d+)*)\s*(k|tsd|mio|m)?\.?(?![a-zäöüß])/i);
+        if (!match) return null;
+        const unit = (match[2] || '').toLowerCase();
+        let number = match[1];
+        if (unit) number = number.replace(',', '.');
+        else number = number.replace(/[.,]/g, '');
+        const value = Number(number) * (unit.startsWith('k') || unit.startsWith('t') ? 1000 : unit.startsWith('m') ? 1e6 : 1);
+        return Number.isFinite(value) && value > 0 ? Math.round(value) : null;
     }
 
     function videoCount(challengeInfo) {
@@ -324,6 +409,18 @@
             hashtag() {
                 const match = window.location.pathname.match(/^\/tag\/([^/]+)/);
                 try { return match ? decodeURIComponent(match[1]).toLowerCase() : null; } catch (_) { return null; }
+            },
+            // From the page: its rehydration data (only if it describes this
+            // video; TikTok switches videos without reloading), else the count
+            // shown next to the comment icon, which may be rounded ("14.1K").
+            pageCommentCount(videoId) {
+                try {
+                    const script = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
+                    const item = JSON.parse(script.textContent).__DEFAULT_SCOPE__['webapp.video-detail'].itemInfo.itemStruct;
+                    if (String(item.id) === videoId && commentCount(item)) return commentCount(item);
+                } catch (_) { /* fall back to the visible count */ }
+                const shown = document.querySelector(SELECTORS.commentCount);
+                return shown ? parseCount(shown.textContent) : null;
             },
             // The tag page embeds the challenge ID in its rehydration data.
             challengeInfo() {
@@ -375,6 +472,7 @@
     }
 
     root.tidalCommentLoaderFactory = createLoader;
+    root.tidalParseCount = parseCount;
     if (typeof document !== 'undefined' && !root.tidalCommentLoader) {
         root.tidalCommentLoader = createLoader(domEnv(document, window));
     }

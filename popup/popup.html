@@ -61,6 +61,7 @@
             <h2 id="loader-title">Load all comments</h2>
             <p id="loader-status" class="hint" aria-live="polite">Open a TikTok video to load its comments.</p>
             <p id="loader-counts" class="loader-line" hidden></p>
+            <progress id="loader-progress" max="1" aria-label="Comments loaded of TikTok's count" hidden></progress>
             <p id="loader-rate" class="loader-line muted" hidden></p>
             <div class="loader-options">
                 <label><span id="loader-max-label">Max comments</span> <input id="loader-max" type="number" min="0" step="1" placeholder="All"></label>
@@ -78,6 +79,7 @@
                 <button id="batch-toggle" class="quiet-button" disabled>Start batch</button>
             </div>
             <p id="batch-status" class="loader-line" aria-live="polite" hidden></p>
+            <progress id="batch-progress" max="1" aria-label="Videos processed" hidden></progress>
             <p id="batch-detail" class="loader-line muted" hidden></p>
             <button id="batch-report" class="quiet-button wide-button" disabled>Batch report (JSON)</button>
         </section>
