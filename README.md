@@ -47,7 +47,30 @@ The popup shows the loader's progress for the open tab:
 
 For a manual run you can set **Max comments** (top-level comments, approximate) or untick **Include replies**; automatic runs load everything. Loading continues if the popup closes; keep the tab open and press **Stop loading** to end early. Switching to another video stops the current run and, with auto-load on, starts the new video. If TikTok stops answering (a rate limit or captcha), the loader retries twice and then stops with a message; wait a while and start again. Faster collection means more requests from your account, so avoid running many videos in parallel.
 
-**Export comments (JSON)** saves `tidaltales-comments_comments_<timestamp>.json`, an array with one record per comment in the dataset format of Apify's [TikTok Comments Scraper](https://apify.com/clockworks/tiktok-comments-scraper) (`cid`, `text`, `createTime`, `createTimeISO`, `diggCount`, `replyCommentTotal`, `uid`, `uniqueId`, `repliesToId`, `avatarThumbnail`, `likedByAuthor`, `pinnedByAuthor`, `mentions`, `detailedMentions`, `images`, `sticker`, `videoWebUrl`, `submittedVideoUrl`, `input`). Each record also has a `raw` field with the complete comment as TikTok sent it, so fields outside Apify's format (for example the commenter's nickname or region) are kept. Replies have `repliesToId` set to their parent comment. `submittedVideoUrl` and `input` are the page the comment was captured on. Stickers come from TikTok's `cmt_sticker_struct`. Replies that TikTok embeds in their parent comment are exported as their own records, even if the reply thread was not loaded. If a comment was seen more than once, the most recent observation is exported. Comments are not written as individual files and are not part of the CSV export; avatar and image URLs are signed and expire.
+**Comments, Apify format (JSON)** saves `tidaltales-comments_comments_<timestamp>.json`, an array with one record per comment in the dataset format of Apify's [TikTok Comments Scraper](https://apify.com/clockworks/tiktok-comments-scraper) (`cid`, `text`, `createTime`, `createTimeISO`, `diggCount`, `replyCommentTotal`, `uid`, `uniqueId`, `repliesToId`, `avatarThumbnail`, `likedByAuthor`, `pinnedByAuthor`, `mentions`, `detailedMentions`, `images`, `sticker`, `videoWebUrl`, `submittedVideoUrl`, `input`). Each record also has a `raw` field with the complete comment as TikTok sent it, so fields outside Apify's format (for example the commenter's nickname or region) are kept. Replies have `repliesToId` set to their parent comment. `submittedVideoUrl` and `input` are the page the comment was captured on. Stickers come from TikTok's `cmt_sticker_struct`. Replies that TikTok embeds in their parent comment are exported as their own records, even if the reply thread was not loaded. If a comment was seen more than once, the most recent observation is exported. Comments are not written as individual files and are not part of the CSV export; avatar and image URLs are signed and expire.
+
+### Hashtag sampling workflow
+
+The plugin supports a three-step workflow for building a sample of TikTok videos from hashtags. Filtering and sampling happen in your analysis notebook, so the seed, filters and counts are documented in code.
+
+1. **Collect candidates.** Open a hashtag page (`tiktok.com/tag/<name>`), open the popup, and click **Collect hashtag videos**. The loader pages through the hashtag's video list (`/api/challenge/item_list/`, 30 per request) and the plugin stores each listed video as a *hashtag candidate*: TikTok's metadata only, no media download, tagged with the hashtag. A video found under several hashtags keeps all of them. Repeat for every hashtag. TikTok ranks and caps these lists, so the number collected is usually far below TikTok's overall video count for the hashtag, which the popup shows for comparison.
+2. **Export and sample.** **Hashtag candidates (JSONL)** saves `candidates_<timestamp>.jsonl`, one line per unique video:
+   ```json
+   {"record_type": "tiktok_candidate", "post_id": "…", "matched_hashtags": ["afd", "cdu"],
+    "first_collected_at": "…", "last_collected_at": "…", "post": { …TikTok's own item… }}
+   ```
+   `post` has TikTok's native fields (`id`, `desc`, `createTime`, `author.uniqueId`, `stats`, `textLanguage`, `challenges`, …). Filter and draw the sample in the notebook.
+3. **Collect the sample.** Paste the sampled videos into **Batch collection**, one per line, as URLs (`https://www.tiktok.com/@user/video/<id>`) or as bare IDs of collected candidates. Click **Load list**, then **Start batch**. The plugin opens each video in one background tab, which captures its metadata and downloads its media (`<id>.json`, `<id>.mp4`, `<id>_cover.jpg` below `tidaltales-comments/tiktok/<username>/`), then loads all comments. It pauses 4–8 s between videos. If TikTok refuses requests, it waits 10 minutes and retries the video, up to three times, then pauses the batch. The popup shows progress, time per video and time left; **Pause batch** / **Resume batch** continue where it stopped, also after a browser restart. **Batch report (JSON)** saves the per-video outcome (comments and replies loaded, whether the video was captured, messages) for your methods section. Background tabs are throttled by Firefox, so a batch runs somewhat slower when its tab is not visible.
+
+**Comments for seminar (comments.jsonl)** saves the comments in the seminar corpus format, one record per line:
+
+```json
+{"record_type": "tiktok_comment", "schema_version": 1, "post_id": "…", "comment_id": "…",
+ "parent_comment_id": null, "text": "…", "username": "…", "created": "2026-11-03T18:22:10Z",
+ "likes": 12, "reply_count": 0, "run_id": "tidaltales-comments-<timestamp>", "retrieved_at": "…"}
+```
+
+`parent_comment_id` is `null` for top-level comments and the parent's ID for replies; `run_id` identifies the export. Comments with missing or non-numeric IDs are skipped, and the popup reports how many. The export contains every comment in the plugin's database; filter by `post_id` if it also holds comments from outside the sample. Comments are personal data: check the legal basis for processing them with your supervisor and data protection office, and replace usernames with codes before analysis.
 
 ## Local files and capture limitations
 
