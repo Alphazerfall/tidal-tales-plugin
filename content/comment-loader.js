@@ -5,8 +5,9 @@
  *
  * Two modes:
  * - API (fast): request TikTok's video detail, comment and reply endpoints
- *   page by page from inside the tab, as TikTok's own web page does. Firefox's
- *   content.fetch sends them with the page's origin and cookies. Every page is
+ *   page by page from inside the tab, as TikTok's own web page does. They go
+ *   through the page's own XMLHttpRequest, so TikTok's script signs them as it
+ *   signs the page's requests. Every page is
  *   handed straight to the extension's capture code, which reports how many
  *   items it stored.
  * - Scroll (fallback): if TikTok refuses the direct requests (for example
@@ -425,10 +426,31 @@
             return params;
         }
 
-        // content.fetch (Firefox) sends the request as the page would; a plain
-        // content-script fetch would carry the extension's origin instead.
-        const pageFetch = typeof content !== 'undefined' && content && typeof content.fetch === 'function'
-            ? (url, init) => content.fetch(url, init) : (url, init) => fetch(url, init);
+        // TikTok's security script signs the page's own API requests (X-Bogus,
+        // X-Gnarly) by hooking its XMLHttpRequest; unsigned requests get an
+        // empty answer. So requests go through the page's XMLHttpRequest
+        // (reachable via wrappedJSObject in Firefox) and are signed the same
+        // way. ponytail: assumes the hook is on XMLHttpRequest; if TikTok moves
+        // it to fetch only, call the page's fetch here instead.
+        const PageXHR = window.wrappedJSObject && window.wrappedJSObject.XMLHttpRequest;
+        function pageGet(url) {
+            return new Promise((resolve, reject) => {
+                const xhr = new PageXHR();
+                xhr.open('GET', url);
+                xhr.withCredentials = true;
+                xhr.addEventListener('load', () => resolve({status: xhr.status, text: String(xhr.responseText || '')}));
+                xhr.addEventListener('error', () => reject(new Error('network error')));
+                xhr.send();
+            });
+        }
+        // Without wrappedJSObject: content.fetch sends with the page's origin,
+        // a plain content-script fetch would carry the extension's.
+        async function plainGet(url) {
+            const init = {credentials: 'include'};
+            const response = await (typeof content !== 'undefined' && content && typeof content.fetch === 'function'
+                ? content.fetch(url, init) : fetch(url, init));
+            return {status: response.status, text: await response.text()};
+        }
 
         return {
             now: () => Date.now(),
@@ -463,9 +485,9 @@
             async fetchPage(path, params) {
                 const url = new URL(path, window.location.origin);
                 for (const [key, value] of Object.entries(Object.assign(pageParams(), params))) url.searchParams.set(key, String(value));
-                const response = await pageFetch(url.href, {credentials: 'include'});
+                const response = await (PageXHR ? pageGet : plainGet)(url.href);
                 // An error status keeps its code (for the status line) but no body.
-                return {url: url.href, status: response.status, text: response.ok ? await response.text() : ''};
+                return {url: url.href, status: response.status, text: response.status < 400 ? response.text : ''};
             },
             deliver: (url, text) => browser.runtime.sendMessage({type: 'tidal-loader-page', url, body: text}),
             counts: () => ({comments: all(SELECTORS.topComment).length, replies: all(SELECTORS.reply).length,
