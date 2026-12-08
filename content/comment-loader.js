@@ -49,6 +49,7 @@
         'itemId', 'comment_id', 'challengeID', 'challengeName']);
     const PAGE_REQUEST = /\/api\/(?:comment\/list|challenge\/item_list)\//;
     const RETRIES = 2;
+    const PAGE_REQUEST_WAIT_S = 10;
     // Share of TikTok's comment count that counts as complete; the count is
     // cached by TikTok and includes comments it no longer serves.
     const COMPLETE_SHARE = 0.98;
@@ -87,6 +88,7 @@
         // An empty body, invalid JSON or a non-zero status_code is TikTok's
         // way of refusing; retry with backoff before giving up.
         async function request(path, params) {
+            let why = 'no response';
             for (let attempt = 0; attempt <= RETRIES; attempt++) {
                 if (attempt) {
                     update({retries: status.retries + 1});
@@ -94,7 +96,7 @@
                 }
                 update({requests: status.requests + 1});
                 let page = null;
-                try { page = await env.fetchPage(path, params); } catch (_) { /* treated as a refusal */ }
+                try { page = await env.fetchPage(path, params); } catch (error) { why = String(error && error.message || error); continue; }
                 let data = null;
                 try { data = page && page.text ? JSON.parse(page.text) : null; } catch (_) { /* refusal */ }
                 const code = data && typeof data === 'object' ? (data.status_code != null ? data.status_code : data.statusCode) : 1;
@@ -102,7 +104,9 @@
                     await deliver(page);
                     return data;
                 }
+                why = refusal(page, data, code);
             }
+            update({lastError: `TikTok's answer to ${path}: ${why}.`});
             return null;
         }
 
@@ -294,6 +298,13 @@
                     }
                 } catch (_) { /* optional */ }
                 if (!status.total) update({total: env.pageCommentCount(videoId)});
+                // Direct requests copy the page's own request parameters. Right
+                // after a video opens the page has not asked for comments yet,
+                // so give it a few seconds.
+                for (let i = 0; i < PAGE_REQUEST_WAIT_S && !env.pageRequestSeen(); i++) {
+                    update({message: 'Waiting for the page to load its comments…'});
+                    await env.sleep(1000);
+                }
             }
             const first = videoId ? await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE}) : null;
             if (first) {
@@ -342,6 +353,17 @@
         return {command};
     }
 
+    // Short description of a refused direct request, shown in the status line
+    // so a live failure can be diagnosed (HTTP error, empty body, error code).
+    function refusal(page, data, code) {
+        if (!page) return 'no response';
+        if (page.status >= 400) return `HTTP ${page.status}`;
+        if (!page.text) return 'empty response';
+        if (!data || typeof data !== 'object') return 'not JSON';
+        const text = data.status_msg || data.statusMsg;
+        return `status code ${code}${text ? ` (${String(text).slice(0, 80)})` : ''}`;
+    }
+
     // TikTok's comment count for a video item (stats or statsV2), or null.
     function commentCount(item) {
         const stats = item && (item.statsV2 || item.stats) || {};
@@ -379,17 +401,23 @@
             return null;
         }
 
-        // Reuse the parameters of the page's own comment request (device and
-        // session identifiers), which makes a direct request look ordinary.
+        // The page's most recent comment or hashtag request. An observer is
+        // used because Firefox stops filling performance.getEntries() after 250
+        // resources, which TikTok reaches quickly; observers still see them.
+        let latestPageRequest = null;
+        try {
+            new window.PerformanceObserver(list => {
+                for (const entry of list.getEntries()) if (PAGE_REQUEST.test(String(entry.name))) latestPageRequest = entry.name;
+            }).observe({type: 'resource', buffered: true});
+        } catch (_) { /* direct requests then use the minimal parameters */ }
+
+        // Reuse the parameters of the page's own request (device and session
+        // identifiers, msToken), which makes a direct request look ordinary.
         function pageParams() {
             const params = {aid: '1988', app_name: 'tiktok_web', device_platform: 'web_pc'};
-            let latest = null;
             try {
-                for (const entry of window.performance.getEntriesByType('resource')) {
-                    if (PAGE_REQUEST.test(String(entry.name))) latest = entry.name;
-                }
-                if (latest) {
-                    for (const [key, value] of new URL(latest).searchParams) {
+                if (latestPageRequest) {
+                    for (const [key, value] of new URL(latestPageRequest).searchParams) {
                         if (!PER_REQUEST_PARAMS.has(key)) params[key] = value;
                     }
                 }
@@ -431,12 +459,13 @@
                     return info.challenge.id != null ? {id: String(info.challenge.id), total: videoCount(info)} : null;
                 } catch (_) { return null; }
             },
+            pageRequestSeen: () => Boolean(latestPageRequest),
             async fetchPage(path, params) {
                 const url = new URL(path, window.location.origin);
                 for (const [key, value] of Object.entries(Object.assign(pageParams(), params))) url.searchParams.set(key, String(value));
                 const response = await pageFetch(url.href, {credentials: 'include'});
-                if (!response.ok) return null;
-                return {url: url.href, text: await response.text()};
+                // An error status keeps its code (for the status line) but no body.
+                return {url: url.href, status: response.status, text: response.ok ? await response.text() : ''};
             },
             deliver: (url, text) => browser.runtime.sendMessage({type: 'tidal-loader-page', url, body: text}),
             counts: () => ({comments: all(SELECTORS.topComment).length, replies: all(SELECTORS.reply).length,
@@ -455,13 +484,16 @@
                     }
                 }
             },
+            // Scroll the comment panel to its very end, where TikTok's
+            // infinite-scroll trigger sits. Only one scroll per round: a second
+            // one (e.g. scrollIntoView on the last top-level comment) would jump
+            // back above its expanded replies before TikTok notices the end.
             scroll() {
                 const comments = all(SELECTORS.topComment);
                 const last = comments[comments.length - 1];
                 const container = scrollableAncestor(last);
                 if (container) container.scrollTop = container.scrollHeight;
                 else window.scrollTo(0, document.documentElement.scrollHeight);
-                if (last) last.scrollIntoView({block: 'end'});
             },
             scrollPage: () => window.scrollTo(0, document.documentElement.scrollHeight),
             // Jittered pauses: short between API pages, human-paced for scrolling.

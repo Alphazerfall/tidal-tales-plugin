@@ -20,6 +20,7 @@ function fakeEnv({total = 50, perScroll = 20, replies = 0} = {}) {
         hashtag: () => null,
         challengeInfo: () => null,
         pageCommentCount: () => null,
+        pageRequestSeen: () => true,
         scrollPage: () => { env.rounds++; env.videos = Math.min(total, (env.videos || 0) + perScroll); },
         fetchPage: async () => null,
         delivered: [],
@@ -179,12 +180,38 @@ test('API refusal at start falls back to scrolling; refusal mid-run stops with a
     assert.equal(refused.requests.length, 3);
     assert.ok(refused.rounds > 0);
 
+    // The refusal reason is shown, so a live failure can be diagnosed.
+    assert.match(fallback.lastError, /comment\/list\/: no response/);
+
     const limited = apiEnv({total: 500, failAfter: 2});
     const second = factory()(limited);
     second.command({action: 'start', options: {includeReplies: false}});
     const status = await settle(second);
     assert.equal(status.comments, 100);
     assert.match(status.message, /stopped answering/);
+});
+
+test('waits for the page to request comments before loading directly, and describes refusals', async () => {
+    const env = apiEnv({total: 10});
+    let checks = 0;
+    env.pageRequestSeen = () => ++checks > 3;
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    const status = await settle(loader);
+    assert.equal(checks, 4);
+    assert.deepEqual([status.mode, status.comments], ['api', 10]);
+
+    const empty = apiEnv();
+    empty.fetchPage = async path => path === '/api/item/detail/' ? null : {url: path, status: 200, text: ''};
+    const second = factory()(empty);
+    second.command({action: 'start'});
+    assert.match((await settle(second)).lastError, /empty response/);
+
+    const coded = apiEnv();
+    coded.fetchPage = async path => ({url: path, status: 200, text: JSON.stringify({status_code: 10201, status_msg: 'Verify'})});
+    const third = factory()(coded);
+    third.command({action: 'start'});
+    assert.match((await settle(third)).lastError, /status code 10201 \(Verify\)/);
 });
 
 test('API mode stops when the cursor does not advance', async () => {
