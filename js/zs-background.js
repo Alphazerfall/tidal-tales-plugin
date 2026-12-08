@@ -13,7 +13,7 @@ window.zeeschuimer = {
         modules: {stories: false, posts: false, reels: false, tiktok: true, comments: true},
         // TikTok options: capture only the video in the address bar (not feeds,
         // suggestions or preloads), and start the comment loader when one opens.
-        options: {openVideoOnly: true, autoLoadComments: true}},
+        options: {openVideoOnly: true, autoLoadComments: true, directRequests: false}},
     autoloaded: {},
     register_module(name, domain, callback) {
         this.modules[domain] = {name, callback};
@@ -256,6 +256,12 @@ window.zeeschuimer = {
     // The loader runs inside the TikTok tab; injecting it again is a no-op
     // that only returns its status.
     async loader_command(tabId, message) {
+        // Every start carries the Direct requests setting, whoever starts it
+        // (popup, auto-load or batch).
+        if (message.action === 'start') {
+            const direct = Boolean(this.capture_settings && this.capture_settings.options.directRequests);
+            message = Object.assign({}, message, {options: Object.assign({}, message.options, {direct})});
+        }
         await browser.tabs.executeScript(tabId, {file: '/content/comment-loader.js'});
         const [status] = await browser.tabs.executeScript(tabId,
             {code: `tidalCommentLoader.command(${JSON.stringify(message)})`});

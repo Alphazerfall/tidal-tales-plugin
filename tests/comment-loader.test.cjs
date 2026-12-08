@@ -215,6 +215,17 @@ test('waits for the page to request comments before loading directly, and descri
     assert.match((await settle(third)).lastError, /status code 10201 \(Verify\)/);
 });
 
+test('with direct requests off the loader scrolls at once and takes the target from the page', async () => {
+    const env = apiEnv();
+    Object.assign(env, {comments: 0});
+    env.pageCommentCount = () => 598;
+    const loader = factory()(env);
+    loader.command({action: 'start', options: {direct: false}});
+    const status = await settle(loader);
+    assert.deepEqual([status.mode, status.total, status.requests, env.requests.length], ['scroll', 598, 0, 0]);
+    assert.ok(env.rounds > 0);
+});
+
 test('API mode stops when the cursor does not advance', async () => {
     const env = apiEnv();
     env.fetchPage = async () => ({url: 'x', text: JSON.stringify({status_code: 0, comments: [{cid: '1'}], cursor: 0, has_more: 1})});

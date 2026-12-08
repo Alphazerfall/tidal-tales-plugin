@@ -78,13 +78,13 @@ test('capture settings default to TikTok only, merge partial updates, and surviv
     const first=harness();await first.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await first.zs.getCaptureSettings())), {
         paused:false,modules:{stories:false,posts:false,reels:false,tiktok:true,comments:true},
-        options:{openVideoOnly:true,autoLoadComments:true}
+        options:{openVideoOnly:true,autoLoadComments:true,directRequests:false}
     });
     await first.zs.setCaptureSettings({modules:{reels:true},options:{autoLoadComments:false}});
     const second=harness({tables:first.tables});await second.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await second.zs.getCaptureSettings())), {
         paused:false,modules:{stories:false,posts:false,reels:true,tiktok:true,comments:true},
-        options:{openVideoOnly:true,autoLoadComments:false}
+        options:{openVideoOnly:true,autoLoadComments:false,directRequests:false}
     });
     await assert.rejects(second.zs.setCaptureSettings({options:{unknown:true}}),/Invalid capture option setting/);
 });
@@ -207,6 +207,8 @@ test('comment loader auto-starts once per opened video when enabled',async()=>{
     await open('https://www.tiktok.com/@alice/video/700?is_from_webapp=1');
     assert.equal(injected.length,2);
     assert.match(injected[1][1].code,/"action":"start"/);
+    // Scrolling unless Direct requests is switched on.
+    assert.match(injected[1][1].code,/"direct":false/);
     await zs.setCaptureSettings({options:{autoLoadComments:false}});
     await open('https://www.tiktok.com/@alice/video/701');
     assert.equal(injected.length,2);

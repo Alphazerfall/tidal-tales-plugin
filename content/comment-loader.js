@@ -281,11 +281,21 @@
         async function run(rawOptions, startPath) {
             const options = {
                 max: Number(rawOptions.max) > 0 ? Number(rawOptions.max) : Infinity,
-                includeReplies: rawOptions.includeReplies !== false
+                includeReplies: rawOptions.includeReplies !== false,
+                // The extension always sends its "Direct requests" setting
+                // (off by default); without it the loader tries direct first.
+                direct: rawOptions.direct !== false
             };
             const tag = env.hashtag();
-            if (tag) return runHashtag(tag, options, startPath);
             const videoId = env.videoId();
+            if (!options.direct) {
+                // Scrolling only: the page sends its own requests, which the
+                // extension captures. The target comes from the page.
+                if (videoId) update({total: env.pageCommentCount(videoId)});
+                update({mode: 'scroll', message: tag ? 'Scrolling the hashtag page…' : 'Scrolling the comments…'});
+                return runScroll(tag ? SCROLL_JOBS.hashtag : SCROLL_JOBS.comments, options, startPath);
+            }
+            if (tag) return runHashtag(tag, options, startPath);
             if (videoId) {
                 // The video's own metadata, so it is captured even when the page
                 // got it from an earlier (filtered) feed or profile response. Its
