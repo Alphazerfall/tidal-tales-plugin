@@ -258,12 +258,52 @@ function commentsForExport(items) {
         const handle = data.author && (data.author.uniqueId || data.author.unique_id);
         if (item.source_platform === 'tiktok.com' && !isComment(item) && data.id != null && handle) videoAuthors[asText(data.id)] = handle;
     }
+    return latestById(items.filter(isComment)).map(item => toApifyComment(item, videoAuthors));
+}
+
+// Keeps the most recent observation of each item ID; revisits create new rows.
+function latestById(items) {
     const latest = new Map();
-    for (const item of items.filter(isComment)) {
+    for (const item of items) {
         const previous = latest.get(item.item_id);
         if (!previous || (item.timestamp_collected || 0) >= (previous.timestamp_collected || 0)) latest.set(item.item_id, item);
     }
-    return [...latest.values()].map(item => toApifyComment(item, videoAuthors));
+    return [...latest.values()];
+}
+
+function isoSeconds(value, milliseconds = false) {
+    const iso = isoDate(value, milliseconds);
+    return iso ? iso.replace(/\.\d{3}Z$/, 'Z') : null;
+}
+
+const DIGITS = /^\d+$/;
+
+// One line of the seminar corpus's comments.jsonl, the format its
+// 04_build_tables step checks. IDs must be digit strings; records that do
+// not satisfy that are skipped (returns null) rather than exported broken.
+function toSeminarComment(item, runId) {
+    const c = item.data || {};
+    const postId = c.aweme_id != null ? asText(c.aweme_id) : '';
+    const commentId = c.cid != null ? asText(c.cid) : '';
+    const parentId = c.reply_id != null && asText(c.reply_id) !== '0' ? asText(c.reply_id) : null;
+    if (!DIGITS.test(postId) || !DIGITS.test(commentId) || (parentId !== null && !DIGITS.test(parentId))) return null;
+    const created = c.create_time != null && Number.isFinite(Number(c.create_time)) ? isoSeconds(Number(c.create_time)) : null;
+    return {
+        record_type: 'tiktok_comment', schema_version: 1,
+        post_id: postId, comment_id: commentId, parent_comment_id: parentId,
+        text: typeof c.text === 'string' ? c.text : '',
+        username: c.user && c.user.unique_id != null ? asText(c.user.unique_id) : null,
+        created,
+        likes: Number(c.digg_count) || 0,
+        reply_count: Number(c.reply_comment_total) || 0,
+        run_id: runId,
+        retrieved_at: isoSeconds(item.timestamp_collected, true)
+    };
+}
+
+function seminarComments(items, runId) {
+    const records = latestById(items.filter(isComment)).map(item => toSeminarComment(item, runId));
+    return {records: records.filter(Boolean), skipped: records.filter(record => !record).length};
 }
 
 function escapeCSV(value) {
@@ -366,6 +406,7 @@ async function updateStats() {
         }
         document.getElementById('export-csv').disabled = total === counts.comments || exporting;
         document.getElementById('export-comments').disabled = counts.comments === 0 || exporting;
+        document.getElementById('export-comments-jsonl').disabled = counts.comments === 0 || exporting;
         document.getElementById('clear-data').disabled = total === 0;
         document.getElementById('collection-total').textContent = `${new Intl.NumberFormat().format(total)} records`;
         document.getElementById('download-total').textContent = total ?
@@ -402,8 +443,11 @@ async function clearDatabase() {
     }
 }
 
-function saveFile(content, type, prefix, extension) {
-    const timestamp = new Date().toISOString().replace(/[:\-]/g, '').replace(/\..*$/, '');
+function fileTimestamp() {
+    return new Date().toISOString().replace(/[:\-]/g, '').replace(/\..*$/, '');
+}
+
+function saveFile(content, type, prefix, extension, timestamp = fileTimestamp()) {
     const url = URL.createObjectURL(new Blob([content], {type}));
     const link = document.createElement('a');
     link.href = url;
@@ -451,6 +495,17 @@ function exportComments() {
         if (!comments.length) throw new Error('There are no collected comments to export.');
         saveFile(JSON.stringify(comments, null, 2), 'application/json', 'tidaltales-comments_comments', 'json');
         return `Exported ${comments.length} comment${comments.length === 1 ? '' : 's'}.`;
+    });
+}
+
+function exportSeminarComments() {
+    return runExport('export-comments-jsonl', items => {
+        const timestamp = fileTimestamp();
+        const {records, skipped} = seminarComments(items, `tidaltales-comments-${timestamp}`);
+        if (!records.length) throw new Error('There are no collected comments to export.');
+        saveFile(records.map(record => JSON.stringify(record)).join('\n') + '\n', 'application/x-ndjson', 'comments', 'jsonl', timestamp);
+        return `Exported ${records.length} comment${records.length === 1 ? '' : 's'} for the seminar corpus` +
+            (skipped ? ` (${skipped} skipped: missing or non-numeric IDs).` : '.');
     });
 }
 
@@ -555,6 +610,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('clear-data').addEventListener('click', clearDatabase);
     document.getElementById('export-csv').addEventListener('click', exportDatabaseToCSV);
     document.getElementById('export-comments').addEventListener('click', exportComments);
+    document.getElementById('export-comments-jsonl').addEventListener('click', exportSeminarComments);
     document.getElementById('loader-toggle').addEventListener('click', toggleLoader);
     document.getElementById('pause-capture').addEventListener('click', () => {
         if (captureSettings) saveCaptureSettings({paused: !captureSettings.paused});

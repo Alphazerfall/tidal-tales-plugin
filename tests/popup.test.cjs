@@ -15,7 +15,7 @@ function loadPopup(overrides = {}) {
         ...overrides
     };
     vm.createContext(context);
-    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary};`, context);
+    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, seminarComments};`, context);
     return context.popupExports;
 }
 
@@ -203,4 +203,25 @@ test('option switches render from settings', () => {
     popup.renderCaptureSettings({paused:false,modules:{...allModules},options:{openVideoOnly:true,autoLoadComments:false}});
     assert.equal(elements.get('option-openVideoOnly').checked,true);
     assert.equal(elements.get('option-autoLoadComments').checked,false);
+});
+
+test('seminar comments.jsonl records match the corpus schema', () => {
+    const {seminarComments} = loadPopup();
+    const comment = (cid, extra) => ({item_id:cid, timestamp_collected:1765202400123, source_platform:'tiktok.com',
+        data:{_tt_type:'comment', cid, aweme_id:'700', reply_id:'0', text:'hi', create_time:1762194130,
+            digg_count:12, reply_comment_total:3, user:{unique_id:'bob'}, ...extra}});
+    const {records, skipped} = seminarComments([
+        comment('1'), comment('2', {reply_id:'1', reply_comment_total:undefined, digg_count:null}),
+        comment('x'), comment('3', {aweme_id:undefined}),
+        {item_id:'700', source_platform:'tiktok.com', data:{_tt_type:'video', id:'700'}},
+    ], 'run-1');
+    assert.equal(skipped, 2);
+    assert.deepEqual(JSON.parse(JSON.stringify(records)), [
+        {record_type:'tiktok_comment', schema_version:1, post_id:'700', comment_id:'1', parent_comment_id:null,
+            text:'hi', username:'bob', created:'2025-11-03T18:22:10Z', likes:12, reply_count:3,
+            run_id:'run-1', retrieved_at:'2025-12-08T14:00:00Z'},
+        {record_type:'tiktok_comment', schema_version:1, post_id:'700', comment_id:'2', parent_comment_id:'1',
+            text:'hi', username:'bob', created:'2025-11-03T18:22:10Z', likes:0, reply_count:0,
+            run_id:'run-1', retrieved_at:'2025-12-08T14:00:00Z'}
+    ]);
 });
