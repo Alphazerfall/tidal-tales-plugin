@@ -15,7 +15,7 @@ function loadPopup(overrides = {}) {
         ...overrides
     };
     vm.createContext(context);
-    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, seminarComments, hashtagCandidates};`, context);
+    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, seminarComments, hashtagCandidates, batchSummary};`, context);
     return context.popupExports;
 }
 
@@ -248,4 +248,13 @@ test('loader summary describes a hashtag run', () => {
         saved:300, requests:10, startedAt:0, now:60000});
     assert.equal(summary.counts, 'Direct · 300 videos for #bundestag (TikTok count ~120,000) · 300 saved');
     assert.equal(summary.rate, '1 min 0 s · 300/min · 10 requests');
+});
+
+test('batch summary shows progress, pace, and waiting time', () => {
+    const {batchSummary} = loadPopup();
+    assert.equal(batchSummary(null), null);
+    const summary = batchSummary({state:'running', total:300, done:12, failed:2, pending:286, current:'7312',
+        averageMs:100000, waitUntil:120000, now:60000, message:'TikTok is limiting requests; waiting before retrying.'});
+    assert.equal(summary.progress, 'Running · 12 / 300 done · 2 failed · now 7312');
+    assert.equal(summary.detail, '1 min 40 s per video · ~7 h 56 min left · waiting 1 min 0 s · TikTok is limiting requests; waiting before retrying.');
 });

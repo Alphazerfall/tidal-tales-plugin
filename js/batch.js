@@ -1,0 +1,240 @@
+/* Batch collection: works through a list of TikTok videos (for example a
+ * sample drawn in the analysis notebook) in one background tab. For each
+ * video it opens the video page, which captures the video's metadata and
+ * media through the normal capture path, runs the comment loader, and records
+ * the outcome. The queue is stored in the local database, so a browser
+ * restart pauses the batch instead of losing it. Nothing leaves the browser.
+ */
+Object.assign(zeeschuimer, {
+    batch: null,
+    // Pauses are jittered and generous: TikTok rate-limits fast clients, and
+    // the account doing the collection is the user's own.
+    BATCH_PAUSE_MS: [4000, 8000],
+    BATCH_RATE_LIMIT_WAIT_MS: 10 * 60 * 1000,
+    BATCH_MAX_ATTEMPTS: 3,
+    BATCH_VIDEO_TIMEOUT_MS: 60 * 60 * 1000,
+
+    sleep(ms) {
+        return new Promise(resolve => setTimeout(resolve, ms));
+    },
+
+    async batch_restore() {
+        const saved = await db.settings.get('batch');
+        this.batch = saved && saved.value && Array.isArray(saved.value.items) ? saved.value : null;
+        if (!this.batch) return;
+        // The tab and loader did not survive the restart; the item that was
+        // running is retried when the user resumes.
+        for (const item of this.batch.items) if (item.state === 'running') item.state = 'pending';
+        if (this.batch.state === 'running') {
+            this.batch.state = 'paused';
+            this.batch.message = 'Interrupted by a browser restart. Press Resume to continue.';
+        }
+        this.batch.tabId = null;
+        await this.batch_save();
+    },
+
+    batch_save() {
+        return db.settings.put({key: 'batch', value: this.batch});
+    },
+
+    async known_author(videoId) {
+        const row = await db.items.where({item_id: videoId}).filter(item => item.source_platform === 'tiktok.com').first();
+        const author = row && row.data && row.data.author;
+        return author && (author.uniqueId || author.unique_id) || null;
+    },
+
+    // Accepts TikTok video or photo URLs, or bare IDs of videos already in the
+    // database (for example hashtag candidates), one per line.
+    async batch_load(text) {
+        await this.batch_ready;
+        if (this.batch && this.batch.state === 'running') throw new Error('Pause the running batch before loading a new list.');
+        const items = [];
+        const unknown = [];
+        const seen = new Set();
+        for (const line of String(text || '').split(/\r?\n/)) {
+            const entry = line.trim();
+            if (!entry) continue;
+            let author = null, kind = 'video', videoId = null;
+            const match = entry.match(/tiktok\.com\/@([^/?#\s]+)\/(video|photo)\/(\d+)/);
+            if (match) {
+                try { author = decodeURIComponent(match[1]); } catch (_) { author = match[1]; }
+                kind = match[2];
+                videoId = match[3];
+            } else if (/^\d+$/.test(entry)) {
+                if (seen.has(entry)) continue;
+                videoId = entry;
+                author = await this.known_author(entry);
+            }
+            if (!videoId || !author) { unknown.push(entry); continue; }
+            if (seen.has(videoId)) continue;
+            seen.add(videoId);
+            items.push({videoId, url: `https://www.tiktok.com/@${encodeURIComponent(author)}/${kind}/${videoId}`,
+                state: 'pending', attempts: 0});
+        }
+        if (!items.length) throw new Error('No usable TikTok video URLs or known video IDs in the list.');
+        this.batch = {id: `batch-${Date.now()}`, createdAt: Date.now(), state: 'ready', message: '', tabId: null, waitUntil: null, items};
+        await this.batch_save();
+        return {queued: items.length, unknown};
+    },
+
+    async batch_start() {
+        await this.batch_ready;
+        if (!this.batch || this.batch.state === 'running') return this.batch_status();
+        if (!this.batch.items.some(item => item.state === 'pending')) throw new Error('Every video in this batch has been processed.');
+        this.batch.state = 'running';
+        this.batch.message = '';
+        await this.batch_save();
+        this.batch_run = this.batch_loop().catch(async error => {
+            this.batch.state = 'paused';
+            this.batch.message = `Batch stopped: ${error && error.message || error}`;
+            await this.batch_save();
+        });
+        return this.batch_status();
+    },
+
+    async batch_pause() {
+        await this.batch_ready;
+        if (!this.batch || this.batch.state !== 'running') return this.batch_status();
+        this.batch.state = 'paused';
+        this.batch.message = 'Paused. The current video will be retried when you resume.';
+        await this.batch_save();
+        if (this.batch.tabId != null) {
+            try { await this.loader_command(this.batch.tabId, {action: 'stop'}); } catch (_) { /* tab may be gone */ }
+        }
+        return this.batch_status();
+    },
+
+    async batch_loop() {
+        while (this.batch && this.batch.state === 'running') {
+            const item = this.batch.items.find(entry => entry.state === 'pending');
+            if (!item) {
+                this.batch.state = 'done';
+                this.batch.message = 'All videos processed.';
+                await this.batch_save();
+                return;
+            }
+            const settings = this.capture_settings;
+            if (settings.paused || !settings.modules.tiktok || !settings.modules.comments) {
+                this.batch.state = 'paused';
+                this.batch.message = 'Turn on TikTok Videos and Comments capture (and resume capture), then resume the batch.';
+                await this.batch_save();
+                return;
+            }
+            await this.batch_process(item);
+            await this.batch_save();
+            const [min, max] = this.BATCH_PAUSE_MS;
+            await this.batch_wait(min + Math.random() * (max - min));
+        }
+    },
+
+    // Sleeps in short steps so a pause takes effect quickly.
+    async batch_wait(ms) {
+        const until = Date.now() + ms;
+        while (this.batch && this.batch.state === 'running' && Date.now() < until) {
+            await this.sleep(Math.min(1000, Math.max(0, until - Date.now())));
+        }
+    },
+
+    async batch_open(url) {
+        let tab = null;
+        if (this.batch.tabId != null) {
+            try { tab = await browser.tabs.get(this.batch.tabId); } catch (_) { tab = null; }
+        }
+        const loaded = this.wait_for_tab_load();
+        if (tab) await browser.tabs.update(tab.id, {url});
+        else {
+            tab = await browser.tabs.create({url, active: false});
+            this.batch.tabId = tab.id;
+        }
+        await loaded(tab.id);
+        return tab.id;
+    },
+
+    // Resolves when the tab finishes loading, or after 45 s; the loader copes
+    // with a page that is still settling.
+    wait_for_tab_load() {
+        let target = null;
+        let done;
+        const finished = new Promise(resolve => { done = resolve; });
+        const listener = (tabId, change) => { if (tabId === target && change.status === 'complete') done(); };
+        browser.tabs.onUpdated.addListener(listener);
+        return async tabId => {
+            target = tabId;
+            await Promise.race([finished, this.sleep(45000)]);
+            browser.tabs.onUpdated.removeListener(listener);
+        };
+    },
+
+    async batch_process(item) {
+        item.state = 'running';
+        item.attempts += 1;
+        item.startedAt = Date.now();
+        await this.batch_save();
+        let status = null;
+        try {
+            const tabId = await this.batch_open(item.url);
+            await this.sleep(1500);
+            // A no-op if auto-load already started the loader for this page.
+            status = await this.loader_command(tabId, {action: 'start'});
+            const deadline = Date.now() + this.BATCH_VIDEO_TIMEOUT_MS;
+            while (status && status.state === 'running' && this.batch.state === 'running' && Date.now() < deadline) {
+                await this.sleep(3000);
+                status = await this.loader_command(tabId, {action: 'status'});
+            }
+            if (status && status.state === 'running') {
+                await this.loader_command(tabId, {action: 'stop'});
+                if (this.batch.state !== 'running') { item.state = 'pending'; return; }
+                status.message = 'Timed out after an hour.';
+            }
+        } catch (error) {
+            status = {message: `Could not process the video: ${error && error.message || error}`};
+        }
+        if (this.batch.state !== 'running') { item.state = 'pending'; return; }
+        const video = await db.items.where({item_id: item.videoId})
+            .filter(row => row.source_platform === 'tiktok.com' && row.download_status !== 'not_applicable').first();
+        Object.assign(item, {
+            endedAt: Date.now(), video: Boolean(video), mode: status && status.mode || null,
+            comments: status && status.comments || 0, replies: status && status.replies || 0,
+            saved: status && status.saved || 0, total: status && status.total || null,
+            message: status && status.message || ''
+        });
+        const refused = /stopped answering/.test(item.message) || /^Could not process/.test(item.message);
+        if (!refused) {
+            item.state = video ? 'done' : 'failed';
+            if (!video) item.message = `${item.message} The video's metadata was not captured.`.trim();
+            return;
+        }
+        if (item.attempts >= this.BATCH_MAX_ATTEMPTS) {
+            item.state = 'failed';
+            this.batch.state = 'paused';
+            this.batch.message = 'TikTok keeps refusing requests. Resume later; the failed video stays in the report.';
+            return;
+        }
+        // Most likely a rate limit: wait, then retry the same video.
+        item.state = 'pending';
+        this.batch.waitUntil = Date.now() + this.BATCH_RATE_LIMIT_WAIT_MS;
+        this.batch.message = 'TikTok is limiting requests; waiting before retrying.';
+        await this.batch_save();
+        await this.batch_wait(this.BATCH_RATE_LIMIT_WAIT_MS);
+        this.batch.waitUntil = null;
+        if (this.batch.state === 'running') this.batch.message = '';
+    },
+
+    batch_status() {
+        const batch = this.batch;
+        if (!batch) return null;
+        const count = state => batch.items.filter(item => item.state === state).length;
+        const finished = batch.items.filter(item => item.endedAt && item.startedAt);
+        const averageMs = finished.length ? finished.reduce((sum, item) => sum + item.endedAt - item.startedAt, 0) / finished.length : null;
+        const current = batch.items.find(item => item.state === 'running');
+        return {id: batch.id, state: batch.state, message: batch.message, total: batch.items.length,
+            done: count('done'), failed: count('failed'), pending: count('pending') + (current ? 1 : 0),
+            current: current ? current.videoId : null, averageMs, waitUntil: batch.waitUntil, now: Date.now()};
+    },
+
+    batch_report() {
+        return this.batch ? JSON.parse(JSON.stringify(this.batch)) : null;
+    }
+});
+zeeschuimer.batch_ready = zeeschuimer.ready.then(() => zeeschuimer.batch_restore());
+zeeschuimer.batch_ready.catch(error => console.error('Tidal Tales batch restore failed:', error));

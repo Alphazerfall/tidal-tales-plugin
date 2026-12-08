@@ -26,12 +26,14 @@ function harness(options={}) {
     const context={Dexie, console, navigator:{userAgent:'test'}, TextDecoder, URL,
         tidalStorage:{async save(row){downloads.push(row);return {download_status:'complete',local_files:[]};}},
         browser:{tabs:{get:async()=>({url:options.tabUrl||'https://www.instagram.com/'}),onRemoved:{addListener(){}},
+                onUpdated:{addListener(){},removeListener(){}},
                 executeScript:async(tabId,details)=>{injected.push([tabId,details]);return [{state:'running'}];}},
             runtime:{id:'self',onMessage:{addListener(callback){messageListener=callback;}}},
             webRequest:{onBeforeRequest:{addListener(callback){beforeRequestListener=callback;}},filterResponseData(){return filter={write(){},disconnect(){this.disconnected=true;}};}},
             webNavigation:{onCommitted:{addListener(){}},onHistoryStateUpdated:{addListener(){}}}}};
     context.window=context; vm.createContext(context);
     vm.runInContext(fs.readFileSync('js/zs-background.js','utf8'),context);
+    vm.runInContext(fs.readFileSync('js/batch.js','utf8'),context);
     return {zs:context.zeeschuimer,tables,downloads,injected,context,getFilter:()=>filter,
         getBeforeRequestListener:()=>beforeRequestListener,getMessageListener:()=>messageListener};
 }
@@ -225,4 +227,72 @@ test('hashtag pages store listed videos as metadata-only candidates',async()=>{
     await Promise.all(full.zs.download_jobs.values());
     assert.equal(full.tables.items.rows[0].candidate_hashtag,'bundestag');
     assert.equal(full.downloads.length,1);
+});
+
+// A batch harness: no real tabs or timers; the loader reports `results` per video.
+async function batchHarness(results, options={}) {
+    const h=harness(options);await h.zs.ready;await h.zs.batch_ready;
+    const opened=[];
+    h.zs.sleep=async()=>{};
+    h.zs.BATCH_PAUSE_MS=[0,0];h.zs.BATCH_RATE_LIMIT_WAIT_MS=0;
+    h.zs.batch_open=async url=>{opened.push(url);h.zs.batch.tabId=9;return 9;};
+    h.zs.loader_command=async(tabId,message)=>{
+        const videoId=opened.at(-1).match(/(\d+)$/)[1];
+        const result=results[videoId]||{};
+        if(message.action==='start'&&result.video!==false){
+            h.tables.items.rows.push({id:h.tables.items.rows.length+1,item_id:videoId,source_platform:'tiktok.com',download_status:'complete',data:{}});
+        }
+        return {state:'done',mode:'api',comments:5,replies:2,saved:8,message:'All comments loaded.',...result};
+    };
+    return {...h,opened};
+}
+
+test('batch list accepts URLs and known IDs, skips duplicates and unknown lines',async()=>{
+    const {zs,tables}=await batchHarness({});
+    tables.items.rows.push({id:1,item_id:'555',source_platform:'tiktok.com',data:{author:{uniqueId:'carol'}}});
+    const result=await zs.batch_load(['https://www.tiktok.com/@alice/video/111?lang=de','https://www.tiktok.com/@bob/photo/222',
+        '111','555','999','not a url',''].join('\n'));
+    // '111' as a second line is a duplicate of the first URL, not an unknown line.
+    assert.deepEqual(JSON.parse(JSON.stringify(result)),{queued:3,unknown:['999','not a url']});
+    assert.deepEqual(JSON.parse(JSON.stringify(zs.batch.items.map(item=>item.url))),['https://www.tiktok.com/@alice/video/111',
+        'https://www.tiktok.com/@bob/photo/222','https://www.tiktok.com/@carol/video/555']);
+    await assert.rejects(zs.batch_load('nothing useful'),/No usable/);
+});
+
+test('batch processes every video and records outcomes',async()=>{
+    const {zs,opened}=await batchHarness({222:{video:false}});
+    await zs.batch_load('https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222');
+    await zs.batch_start();await zs.batch_run;
+    assert.deepEqual(opened,['https://www.tiktok.com/@a/video/111','https://www.tiktok.com/@b/video/222']);
+    const status=zs.batch_status();
+    assert.deepEqual([status.state,status.done,status.failed,status.pending],['done',1,1,0]);
+    const report=zs.batch_report();
+    assert.deepEqual(JSON.parse(JSON.stringify(report.items.map(item=>[item.videoId,item.state,item.comments,item.video]))),
+        [['111','done',5,true],['222','failed',5,false]]);
+    assert.match(report.items[1].message,/metadata was not captured/);
+});
+
+test('batch retries rate-limited videos, then pauses, and survives a restart',async()=>{
+    const {zs,tables}=await batchHarness({111:{message:'TikTok stopped answering (rate limit or captcha).'}});
+    await zs.batch_load('https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222');
+    await zs.batch_start();await zs.batch_run;
+    const status=zs.batch_status();
+    assert.equal(status.state,'paused');
+    assert.match(status.message,/keeps refusing/);
+    assert.equal(zs.batch.items[0].attempts,3);
+    assert.equal(zs.batch.items[1].state,'pending');
+
+    // A batch that was running when the browser closed comes back paused.
+    zs.batch.state='running';zs.batch.items[1].state='running';await zs.batch_save();
+    const restarted=harness({tables});await restarted.zs.ready;await restarted.zs.batch_ready;
+    assert.deepEqual([restarted.zs.batch.state,restarted.zs.batch.items[1].state],['paused','pending']);
+});
+
+test('batch refuses to run while TikTok capture is off',async()=>{
+    const {zs,opened}=await batchHarness({});
+    await zs.setCaptureSettings({modules:{comments:false}});
+    await zs.batch_load('https://www.tiktok.com/@a/video/111');
+    await zs.batch_start();await zs.batch_run;
+    assert.equal(opened.length,0);
+    assert.match(zs.batch_status().message,/Turn on TikTok/);
 });

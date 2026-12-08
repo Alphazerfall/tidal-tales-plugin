@@ -568,6 +568,7 @@ function loaderCommand(message) {
 function formatDuration(ms) {
     const seconds = Math.max(0, Math.round(ms / 1000));
     const minutes = Math.floor(seconds / 60);
+    if (minutes >= 60) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
     return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
 }
 
@@ -657,9 +658,91 @@ async function toggleLoader() {
     renderLoader();
 }
 
+let batchStatus = null;
+let batchBusy = false;
+
+function background() {
+    return browser.extension.getBackgroundPage().zeeschuimer;
+}
+
+// Two lines for the batch: progress, then pace and the latest message.
+function batchSummary(status) {
+    if (!status) return null;
+    const number = value => new Intl.NumberFormat().format(Number(value) || 0);
+    const label = {ready: 'Ready', running: 'Running', paused: 'Paused', done: 'Done'}[status.state] || status.state;
+    let progress = `${label} · ${number(status.done)} / ${number(status.total)} done`;
+    if (status.failed) progress += ` · ${number(status.failed)} failed`;
+    if (status.current) progress += ` · now ${status.current}`;
+    const parts = [];
+    if (status.averageMs) {
+        parts.push(`${formatDuration(status.averageMs)} per video`);
+        if (status.state === 'running' && status.pending) parts.push(`~${formatDuration(status.averageMs * status.pending)} left`);
+    }
+    if (status.waitUntil && status.waitUntil > status.now) parts.push(`waiting ${formatDuration(status.waitUntil - status.now)}`);
+    if (status.message) parts.push(status.message);
+    return {progress, detail: parts.join(' · ')};
+}
+
+function renderBatch() {
+    const summary = batchSummary(batchStatus);
+    for (const [id, text] of [['batch-status', summary && summary.progress], ['batch-detail', summary && summary.detail]]) {
+        const line = document.getElementById(id);
+        line.textContent = text || '';
+        line.hidden = !text;
+    }
+    const running = Boolean(batchStatus && batchStatus.state === 'running');
+    const toggle = document.getElementById('batch-toggle');
+    toggle.textContent = running ? 'Pause batch' : batchStatus && batchStatus.state === 'paused' ? 'Resume batch' : 'Start batch';
+    toggle.disabled = batchBusy || !batchStatus || (!running && !batchStatus.pending);
+    document.getElementById('batch-load').disabled = batchBusy || running;
+    document.getElementById('batch-report').disabled = !batchStatus;
+}
+
+async function refreshBatch() {
+    try { batchStatus = background().batch_status(); }
+    catch (error) { console.error('Could not read the batch status', error); }
+    renderBatch();
+}
+
+async function batchAction(action) {
+    if (batchBusy) return;
+    batchBusy = true;
+    renderBatch();
+    try {
+        setMessage(await action() || '');
+    } catch (error) {
+        setMessage(error.message || String(error), true);
+    } finally {
+        batchBusy = false;
+        await refreshBatch();
+    }
+}
+
+function loadBatch() {
+    return batchAction(async () => {
+        const {queued, unknown} = await background().batch_load(document.getElementById('batch-input').value);
+        return `${queued} video${queued === 1 ? '' : 's'} queued.` +
+            (unknown.length ? ` ${unknown.length} line${unknown.length === 1 ? '' : 's'} skipped (not a TikTok video URL, or an ID without a known author).` : '');
+    });
+}
+
+function toggleBatch() {
+    return batchAction(async () => {
+        if (batchStatus && batchStatus.state === 'running') await background().batch_pause();
+        else await background().batch_start();
+    });
+}
+
+function exportBatchReport() {
+    const report = background().batch_report();
+    if (!report) return;
+    saveFile(JSON.stringify(report, null, 2), 'application/json', 'batch-report', 'json');
+    setMessage('Saved the batch report.');
+}
+
 let statsUpdate = null;
 function refreshStats() {
-    if (!statsUpdate) statsUpdate = Promise.all([updateStats(), refreshLoader()]).finally(() => { statsUpdate = null; });
+    if (!statsUpdate) statsUpdate = Promise.all([updateStats(), refreshLoader(), refreshBatch()]).finally(() => { statsUpdate = null; });
     return statsUpdate;
 }
 
@@ -676,6 +759,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('export-comments-jsonl').addEventListener('click', exportSeminarComments);
     document.getElementById('export-candidates').addEventListener('click', exportCandidates);
     document.getElementById('loader-toggle').addEventListener('click', toggleLoader);
+    document.getElementById('batch-load').addEventListener('click', loadBatch);
+    document.getElementById('batch-toggle').addEventListener('click', toggleBatch);
+    document.getElementById('batch-report').addEventListener('click', exportBatchReport);
     document.getElementById('pause-capture').addEventListener('click', () => {
         if (captureSettings) saveCaptureSettings({paused: !captureSettings.paused});
     });

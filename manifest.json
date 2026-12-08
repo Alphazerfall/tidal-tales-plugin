@@ -30,6 +30,7 @@
       "inc/he.js",
       "js/local-storage.js",
       "js/zs-background.js",
+      "js/batch.js",
       "modules/ig_stories.js",
       "modules/instagram.js",
       "modules/tiktok.js"

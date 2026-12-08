@@ -69,6 +69,19 @@
             <button id="loader-toggle" class="quiet-button wide-button" disabled>Load all comments</button>
         </section>
 
+        <section class="batch" aria-label="Batch collection">
+            <h2>Batch collection</h2>
+            <p class="hint">Paste sampled TikTok video URLs (or IDs of collected candidates), one per line. Each video is opened in a background tab; its metadata, media and all comments are saved.</p>
+            <textarea id="batch-input" rows="3" spellcheck="false" placeholder="https://www.tiktok.com/@user/video/…" aria-label="TikTok video URLs or IDs, one per line"></textarea>
+            <div class="batch-buttons">
+                <button id="batch-load" class="quiet-button">Load list</button>
+                <button id="batch-toggle" class="quiet-button" disabled>Start batch</button>
+            </div>
+            <p id="batch-status" class="loader-line" aria-live="polite" hidden></p>
+            <p id="batch-detail" class="loader-line muted" hidden></p>
+            <button id="batch-report" class="quiet-button wide-button" disabled>Batch report (JSON)</button>
+        </section>
+
         <section class="collection" aria-label="Collection summary">
             <div class="collection-heading"><h2>Your collection</h2><strong id="collection-total">0 records</strong></div>
             <p id="download-total" class="hint">Loading download status…</p>
