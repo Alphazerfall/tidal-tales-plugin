@@ -26,7 +26,7 @@ Once the plugin is installed, browse Instagram Stories, posts or Reels, or TikTo
 
 ### Capture controls
 
-The popup has independent switches for Instagram Stories, posts/carousels, Reels, and TikTok videos/photo posts and TikTok comments. All start enabled, and your choices are saved across extension reloads and browser restarts. **Pause all** stops new capture without changing those choices; **Resume capture** restores them. Queued downloads continue after pausing or disabling a module. Reload a social-media page after resuming if its content was already loaded while capture was off.
+The popup has independent switches for Instagram Stories, posts/carousels, Reels, and TikTok videos/photo posts and TikTok comments. The TikTok switches start enabled and the Instagram switches start disabled, since this variant focuses on TikTok; your choices are saved across extension reloads and browser restarts. **Pause all** stops new capture without changing those choices; **Resume capture** restores them. Queued downloads continue after pausing or disabling a module. Reload a social-media page after resuming if its content was already loaded while capture was off.
 
 Each switch shows its collected record count, including records captured before it was turned off. The collection summary distinguishes completed downloads, pending records, and records needing attention. **Export CSV** exports every post, Story, Reel, and video in the collection, including those from disabled modules. Comments are exported separately (see below). **Manage collection → Clear metadata** removes database records after confirmation, while preserving downloaded files and capture preferences.
 
@@ -40,10 +40,15 @@ By default, this variant focuses on the TikTok video you have open:
 
 The loader first requests the open video's metadata and then all of its comments directly from the same internal endpoints TikTok's website uses (`/api/item/detail/`, `/api/comment/list/`, `/api/comment/list/reply/`), 50 per request with a 0.3–0.7 s random pause, from inside the tab and with your normal browser session. This is not TikTok's Research API and needs no account or key. Each loaded page is handed straight to the plugin's database. If TikTok refuses these direct requests, for example because it starts requiring signed URLs, the loader falls back to scrolling the comment list and expanding reply threads at a human pace, so TikTok's page sends its own requests; that mode depends on TikTok's page markup (selectors are at the top of `content/comment-loader.js`).
 
+The loader reads the video's comment count (from TikTok's video data, or the count shown on the page) and uses it as its target. TikTok's count includes replies. If the first pass ends below 98 % of it, the loader makes a second pass: it reads the comment list again from the top and reloads every reply thread that returned fewer replies than TikTok announced. Comments are counted by ID, so nothing is counted twice. If a gap remains, the final message reports the coverage, for example "Loaded 1,250 of 1,308 (95 %)"; the rest are usually comments TikTok counts but no longer serves (deleted, hidden or filtered). A manual run with **Max comments** or without replies skips the second pass.
+
 The popup shows the loader's progress for the open tab:
 
-- the method (**Direct** or **Scrolling**), comments and replies loaded, TikTok's own comment total (`of ~…`, which includes replies and may include comments TikTok no longer shows), and how many items the database stored (**saved**; this includes the video and replies embedded in their parent comment, so it can be slightly higher than the loaded count; a value far below it means capture is not working);
+- a progress bar of comments and replies loaded against TikTok's count;
+- the method (**Direct** or **Scrolling**), comments and replies loaded, TikTok's count with the share collected, how many items the database stored (**saved**; this includes the video, so it can be slightly higher than the loaded count; a value far below it means capture is not working), and whether the second pass is running;
 - elapsed time, comments per minute, requests, retries, and the estimated time left.
+
+Batch collection has its own progress bar of videos processed.
 
 For a manual run you can set **Max comments** (top-level comments, approximate) or untick **Include replies**; automatic runs load everything. Loading continues if the popup closes; keep the tab open and press **Stop loading** to end early. Switching to another video stops the current run and, with auto-load on, starts the new video. If TikTok stops answering (a rate limit or captcha), the loader retries twice and then stops with a message; wait a while and start again. Faster collection means more requests from your account, so avoid running many videos in parallel.
 
