@@ -13,7 +13,8 @@
  *   which the extension's response listener captures.
  *
  * Injected on demand (popup button, or automatically when a video opens) via
- * tabs.executeScript. Re-injection is harmless: the loader installs once per
+ * tabs.executeScript. The background also loads it, to run batch videos
+ * without a tab (see batch_env in batch.js). Re-injection is harmless: the loader installs once per
  * page and keeps its status.
  */
 (function (root) {
@@ -305,6 +306,8 @@
                 update({mode: 'api', message: 'Loading comments directly from TikTok…'});
                 return runApi(videoId, first, options, startPath);
             }
+            // A batch run in the background has no page to scroll.
+            if (!env.scroll) return finish('done', REFUSED);
             update({mode: 'scroll', message: 'Direct loading was refused; scrolling the comments instead…'});
             return runScroll(SCROLL_JOBS.comments, options, startPath);
         }

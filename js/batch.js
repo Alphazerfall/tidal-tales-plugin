@@ -97,10 +97,8 @@ Object.assign(zeeschuimer, {
         if (!this.batch || this.batch.state !== 'running') return this.batch_status();
         this.batch.state = 'paused';
         this.batch.message = 'Paused. The current video will be retried when you resume.';
+        // batch_process notices within a second and stops the loader.
         await this.batch_save();
-        if (this.batch.tabId != null) {
-            try { await this.loader_command(this.batch.tabId, {action: 'stop'}); } catch (_) { /* tab may be gone */ }
-        }
         return this.batch_status();
     },
 
@@ -166,6 +164,33 @@ Object.assign(zeeschuimer, {
         };
     },
 
+    // With Direct requests on, the comment loader runs here in the background
+    // for the video's ID: no tab, no page load. Otherwise it scrolls the
+    // video page in one background tab. Returns the loader's command function.
+    async batch_controller(item) {
+        if (this.capture_settings.options.cookielessRequests) {
+            const loader = tidalCommentLoaderFactory(this.batch_env(item));
+            return async message => loader.command(message.action === 'start' ? {...message, options: {direct: true}} : message);
+        }
+        const tabId = await this.batch_open(item.url);
+        await this.sleep(1500);
+        return message => this.loader_command(tabId, message);
+    },
+
+    // The loader's page interface for a video that is open nowhere: its
+    // requests are stored as if captured on the video's page (tab id -1).
+    // Without scroll, a refused request ends the run as refused.
+    batch_env(item) {
+        const page = {id: -1, url: item.url};
+        return {
+            now: () => Date.now(), path: () => new URL(item.url).pathname,
+            videoId: () => item.videoId, hashtag: () => null, pageCommentCount: () => null,
+            fetchPage: (path, params) => this.direct_get({path, params}, page),
+            apiDelay: () => 300 + Math.random() * 400,
+            sleep: ms => this.sleep(ms)
+        };
+    },
+
     async batch_process(item) {
         item.state = 'running';
         item.attempts += 1;
@@ -173,17 +198,16 @@ Object.assign(zeeschuimer, {
         await this.batch_save();
         let status = null;
         try {
-            const tabId = await this.batch_open(item.url);
-            await this.sleep(1500);
-            // A no-op if auto-load already started the loader for this page.
-            status = await this.loader_command(tabId, {action: 'start'});
+            const command = await this.batch_controller(item);
+            // In a tab, a no-op if auto-load already started the loader.
+            status = await command({action: 'start'});
             const deadline = Date.now() + this.BATCH_VIDEO_TIMEOUT_MS;
             while (status && status.state === 'running' && this.batch.state === 'running' && Date.now() < deadline) {
-                await this.sleep(3000);
-                status = await this.loader_command(tabId, {action: 'status'});
+                await this.sleep(1000);
+                status = await command({action: 'status'});
             }
             if (status && status.state === 'running') {
-                await this.loader_command(tabId, {action: 'stop'});
+                await command({action: 'stop'});
                 if (this.batch.state !== 'running') { item.state = 'pending'; return; }
                 status.message = 'Timed out after an hour.';
             }

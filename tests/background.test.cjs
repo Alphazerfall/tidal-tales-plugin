@@ -262,15 +262,13 @@ async function batchHarness(results, options={}) {
     const opened=[];
     h.zs.sleep=async()=>{};
     h.zs.BATCH_PAUSE_MS=[0,0];h.zs.BATCH_RATE_LIMIT_WAIT_MS=0;
-    h.zs.batch_open=async url=>{opened.push(url);h.zs.batch.tabId=9;return 9;};
-    h.zs.loader_command=async(tabId,message)=>{
-        const videoId=opened.at(-1).match(/(\d+)$/)[1];
-        const result=results[videoId]||{};
+    h.zs.batch_controller=async item=>{opened.push(item.url);return async message=>{
+        const result=results[item.videoId]||{};
         if(message.action==='start'&&result.video!==false){
-            h.tables.items.rows.push({id:h.tables.items.rows.length+1,item_id:videoId,source_platform:'tiktok.com',download_status:'complete',data:{}});
+            h.tables.items.rows.push({id:h.tables.items.rows.length+1,item_id:item.videoId,source_platform:'tiktok.com',download_status:'complete',data:{}});
         }
         return {state:'done',mode:'api',comments:5,replies:2,saved:8,message:'All comments loaded.',...result};
-    };
+    };};
     return {...h,opened};
 }
 
@@ -350,4 +348,32 @@ test('a failed automatic save is reported in the batch status',async()=>{
     await zs.batch_load('https://www.tiktok.com/@a/video/111');
     await zs.batch_start();await zs.batch_run;
     assert.match(zs.batch_status().message,/Could not save batch-report\.json/);
+});
+test('with direct requests on, a batch video is loaded in the background without a tab',async()=>{
+    const {zs,tables,context,injected}=harness();await zs.ready;await zs.batch_ready;
+    for(const file of ['content/comment-loader.js','modules/tiktok.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
+    zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];
+    zs.batch_open=async()=>{throw new Error('no tab expected');};
+    context.AbortSignal={timeout:()=>null};
+    const comment=(cid,total=0)=>({cid,aweme_id:'111',text:'t'+cid,reply_comment_total:total});
+    const pages={'/api/item/detail/':{statusCode:0,itemInfo:{itemStruct:{id:'111',author:{uniqueId:'a'},stats:{commentCount:3}}}},
+        '/api/comment/list/':{status_code:0,comments:[comment('1',1),comment('2')],has_more:0,cursor:2,total:3},
+        '/api/comment/list/reply/':{status_code:0,comments:[{...comment('3'),reply_id:'1'}],has_more:0,cursor:1}};
+    context.fetch=async url=>({ok:true,status:200,text:async()=>JSON.stringify(pages[new URL(url).pathname])});
+    await zs.batch_load('https://www.tiktok.com/@a/video/111');
+    await zs.batch_start();await zs.batch_run;
+    const item=zs.batch.items[0];
+    assert.deepEqual([item.state,item.mode,item.comments,item.replies,item.video],['done','api',2,1,true]);
+    assert.deepEqual(tables.items.rows.filter(r=>r.data._tt_type==='comment').map(r=>r.item_id).sort(),['1','2','3']);
+    assert.equal(injected.length,0);
+});
+test('a refused batch request in the background is retried, not scrolled',async()=>{
+    const {zs,context}=harness();await zs.ready;await zs.batch_ready;
+    vm.runInContext(fs.readFileSync('content/comment-loader.js','utf8'),context);
+    zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];zs.BATCH_RATE_LIMIT_WAIT_MS=0;
+    context.AbortSignal={timeout:()=>null};
+    context.fetch=async()=>({ok:true,status:200,text:async()=>''});
+    await zs.batch_load('https://www.tiktok.com/@a/video/111');
+    await zs.batch_start();await zs.batch_run;
+    assert.deepEqual([zs.batch.items[0].state,zs.batch.items[0].attempts,zs.batch.state],['failed',3,'paused']);
 });

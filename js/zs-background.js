@@ -180,8 +180,11 @@ window.zeeschuimer = {
     async parse_request(response, source_platform_url, source_url, tabId, captureRevision = this.capture_revision) {
         if (captureRevision !== this.capture_revision || this.capture_settings.paused) return 0;
         let stored = 0;
-        try { source_platform_url = (await browser.tabs.get(tabId)).url || source_platform_url; }
-        catch (_) { /* A tab may close while its response is finishing. */ }
+        // Batch requests made in the background have no tab (-1).
+        if (tabId >= 0) {
+            try { source_platform_url = (await browser.tabs.get(tabId)).url || source_platform_url; }
+            catch (_) { /* A tab may close while its response is finishing. */ }
+        }
         source_platform_url = source_platform_url || source_url;
         const oldURL = this.tab_url_map[tabId];
         if (oldURL && oldURL !== source_platform_url) await this.nav_handler(tabId);

@@ -29,6 +29,7 @@
       "js/local-storage.js",
       "js/exports.js",
       "js/zs-background.js",
+      "content/comment-loader.js",
       "js/batch.js",
       "modules/tiktok.js"
     ]
