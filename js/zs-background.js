@@ -272,7 +272,11 @@ window.zeeschuimer = {
     // from here without cookies also keeps them apart from the user's account.
     DIRECT_PATHS: ['/api/comment/list/', '/api/comment/list/reply/',
         '/api/challenge/detail/', '/api/challenge/item_list/'],
-    // A video's public page, for its details (see the loader's run()).
+    // A video's public page, for its details (see the loader's run()). It is
+    // requested with the browser's cookies, like opening the video: its video
+    // URLs only download together with the tt_chain_token cookie that the
+    // page's response sets (403 otherwise), and downloads send the browser's
+    // cookies. A redirect is followed as long as it stays on TikTok.
     VIDEO_PAGE: /^\/@[\w.]+\/(?:video|photo)\/\d+$/,
     DIRECT_TIMEOUT_MS: 15000,
     // The page is stored here, as if the tab had loaded it: the response
@@ -287,8 +291,11 @@ window.zeeschuimer = {
         for (const [key, value] of Object.entries(params)) {
             if (/^[A-Za-z_]+$/.test(key) && ['string', 'number'].includes(typeof value)) url.searchParams.set(key, String(value));
         }
-        const response = await fetch(url.href, {credentials: 'omit', redirect: 'error',
-            signal: AbortSignal.timeout(this.DIRECT_TIMEOUT_MS)});
+        const response = await fetch(url.href, {credentials: videoPage ? 'include' : 'omit',
+            redirect: videoPage ? 'follow' : 'error', signal: AbortSignal.timeout(this.DIRECT_TIMEOUT_MS)});
+        if (videoPage && this.platform_for_url(response.url || url.href) !== 'tiktok.com') {
+            throw new Error(`The video page redirected away from TikTok: ${response.url}`);
+        }
         // An error status keeps its code (for the status line) but no body.
         const text = response.ok ? await response.text() : '';
         const stored = text ? await this.enqueue(() => this.parse_request(text, tab.url, url.href, tab.id)) : 0;

@@ -212,6 +212,10 @@ test('direct requests go out without cookies, only to known TikTok endpoints',as
     // A video's public page goes out as it is, without API parameters.
     context.fetch=async(url,init)=>{calls.push([url,init]);return {ok:true,status:200,text:async()=>'<html></html>'};};
     assert.equal((await send({type:'tidal-direct-get',path:'/@_/video/700',params:{aid:'x'}})).url,'https://www.tiktok.com/@_/video/700');
+    // With the browser's cookies, so its video URLs download (tt_chain_token).
+    assert.deepEqual([calls.at(-1)[1].credentials,calls.at(-1)[1].redirect],['include','follow']);
+    context.fetch=async()=>({ok:true,status:200,url:'https://evil.example/',text:async()=>'<html></html>'});
+    await assert.rejects(send({type:'tidal-direct-get',path:'/@_/video/700'}),/redirected away from TikTok/);
     await assert.rejects(send({type:'tidal-direct-get',path:'/@a/video/700/../../x'}),/Unsupported/);
 });
 

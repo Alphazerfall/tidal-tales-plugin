@@ -291,7 +291,8 @@
                 // The video's own metadata, so it is captured even when the page
                 // got it from an earlier (filtered) feed or profile response. Its
                 // comment count is the collection target. It comes from the
-                // video's public page: TikTok's detail API (/api/item/detail/)
+                // video's public page (requested with cookies, see VIDEO_PAGE in
+                // zs-background.js): TikTok's detail API (/api/item/detail/)
                 // answers cookieless requests with an empty body. A refusal here
                 // only matters for the comments below.
                 update({requests: status.requests + 1, message: 'Loading the video details…'});
