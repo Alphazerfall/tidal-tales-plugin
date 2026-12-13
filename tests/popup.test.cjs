@@ -5,7 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 function loadPopup(overrides = {}) {
-    const source = fs.readFileSync(path.join(__dirname, '..', 'popup', 'popup.js'), 'utf8');
+    // The popup page loads js/exports.js before popup.js.
+    const source = ['js/exports.js', 'popup/popup.js'].map(file => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')).join('\n');
     const context = {
         console,
         document: { addEventListener() {} },
@@ -15,7 +16,7 @@ function loadPopup(overrides = {}) {
         ...overrides
     };
     vm.createContext(context);
-    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, summarizeItems, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, seminarComments, hashtagCandidates, batchSummary};`, context);
+    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, seminarComments, hashtagCandidates, batchSummary};`, context);
     return context.popupExports;
 }
 
@@ -46,20 +47,6 @@ test('exports only recorded local files as actual paths', () => {
 test('escapes CSV formulas, quotes and newlines', () => {
     const { escapeCSV } = loadPopup();
     assert.equal(escapeCSV('=SUM(1,2)\n"x"'), '"\'=SUM(1,2)\n""x"""');
-});
-
-test('collection counts include disabled modules and separate download issues', () => {
-    const {summarizeItems} = loadPopup();
-    const summary = summarizeItems([
-        {source_platform:'tiktok.com',data:{_tt_type:'video'},download_status:'complete'},
-        {source_platform:'tiktok.com',data:{_tt_type:'video'},download_status:'pending'},
-        {source_platform:'tiktok.com',data:{_tt_type:'video'},download_status:'partial'},
-        {source_platform:'tiktok.com',data:{_tt_type:'video',imagePost:{}}},
-        {source_platform:'tiktok.com',data:{_tt_type:'comment'},download_status:'not_applicable'},
-    ]);
-    assert.deepEqual(JSON.parse(JSON.stringify(summary)), {
-        total:5,counts:{tiktok:4,comments:1,candidates:0},downloads:{complete:1,pending:1,issues:1,unknown:1}
-    });
 });
 
 function controlHarness(setCaptureSettings) {
@@ -195,7 +182,7 @@ test('seminar comments.jsonl records match the corpus schema', () => {
 });
 
 test('hashtag candidates merge hashtags per video and keep the TikTok item', () => {
-    const {hashtagCandidates, summarizeItems} = loadPopup();
+    const {hashtagCandidates} = loadPopup();
     const row = (id, tag, ts, extra = {}) => ({item_id:id, candidate_hashtag:tag, timestamp_collected:ts,
         source_platform:'tiktok.com', download_status:'not_applicable', data:{_tt_type:'video', id, desc:`v${ts}`, ...extra}});
     const items = [row('1', 'afd', 1765202400000), row('1', 'cdu', 1765202460000), row('2', 'afd', 1765202400000),
@@ -205,9 +192,6 @@ test('hashtag candidates merge hashtags per video and keep the TikTok item', () 
     assert.deepEqual(result.map(r => [r.post_id, r.matched_hashtags, r.post.desc, r.post._tt_type]),
         [['1', ['afd', 'cdu'], 'v1765202460000', undefined], ['2', ['afd'], 'v1765202400000', undefined]]);
     assert.deepEqual([result[0].first_collected_at, result[0].last_collected_at], ['2025-12-08T14:00:00Z', '2025-12-08T14:01:00Z']);
-    const summary = JSON.parse(JSON.stringify(summarizeItems(items)));
-    assert.deepEqual([summary.counts.candidates, summary.counts.tiktok, summary.counts.comments, summary.downloads.complete, summary.downloads.unknown],
-        [2, 1, 1, 1, 0]);
 });
 
 test('loader summary describes a hashtag run', () => {

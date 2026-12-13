@@ -130,7 +130,8 @@
                 return { filename: task.filename, type: task.type, status: "exists" };
             }
             if (task.type === "metadata") {
-                objectUrl = URL.createObjectURL(new Blob([JSON.stringify(task.data, null, 2)], { type: "application/json" }));
+                const text = task.text != null ? task.text : JSON.stringify(task.data, null, 2);
+                objectUrl = URL.createObjectURL(new Blob([text], { type: "application/json" }));
             } else {
                 let parsed;
                 try { parsed = new URL(task.url); } catch (_) { parsed = null; }
@@ -187,5 +188,11 @@
         return { local_files: local_files, download_status: download_status };
     }
 
-    root.tidalStorage = { save: save, plan: plan };
+    // A text file of the extension's own (e.g. a batch's comments), written
+    // like metadata: queued with the other downloads, overwriting older copies.
+    function saveText(filename, text) {
+        return schedule({ filename: filename, type: "metadata", text: text });
+    }
+
+    root.tidalStorage = { save: save, plan: plan, saveText: saveText };
 })(typeof window !== "undefined" ? window : globalThis);

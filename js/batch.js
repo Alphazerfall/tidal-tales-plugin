@@ -122,6 +122,7 @@ Object.assign(zeeschuimer, {
             }
             await this.batch_process(item);
             await this.batch_save();
+            await this.batch_autosave(item);
             const [min, max] = this.BATCH_PAUSE_MS;
             await this.batch_wait(min + Math.random() * (max - min));
         }
@@ -220,6 +221,24 @@ Object.assign(zeeschuimer, {
         if (this.batch.state === 'running') this.batch.message = '';
     },
 
+    // After each video, its comments (comments.jsonl format, one file per
+    // video) and the batch report go to Downloads. A temporarily loaded
+    // add-on can lose its database when Firefox closes; these files stay.
+    async batch_autosave(item) {
+        const folder = `tidaltales-comments/batches/${this.batch.id}`;
+        const rows = await db.items.where('data.aweme_id').equals(item.videoId).toArray();
+        const {records} = seminarComments(rows, `tidaltales-comments-${this.batch.id}`);
+        const files = [[`${folder}/batch-report.json`, JSON.stringify(this.batch_report(), null, 2)]];
+        if (records.length) files.unshift([`${folder}/${item.videoId}.comments.jsonl`, records.map(record => JSON.stringify(record)).join('\n') + '\n']);
+        for (const [filename, text] of files) {
+            const result = await tidalStorage.saveText(filename, text);
+            if (result.status !== 'complete') {
+                // Kept apart from the message, which later steps overwrite.
+                this.batch.saveError = `Could not save ${filename.split('/').pop()} to Downloads (${result.error || result.status}). Export from the popup before closing Firefox.`;
+            }
+        }
+    },
+
     batch_status() {
         const batch = this.batch;
         if (!batch) return null;
@@ -227,7 +246,8 @@ Object.assign(zeeschuimer, {
         const finished = batch.items.filter(item => item.endedAt && item.startedAt);
         const averageMs = finished.length ? finished.reduce((sum, item) => sum + item.endedAt - item.startedAt, 0) / finished.length : null;
         const current = batch.items.find(item => item.state === 'running');
-        return {id: batch.id, state: batch.state, message: batch.message, total: batch.items.length,
+        const message = [batch.message, batch.saveError].filter(Boolean).join(' ');
+        return {id: batch.id, state: batch.state, message, total: batch.items.length,
             done: count('done'), failed: count('failed'), pending: count('pending') + (current ? 1 : 0),
             current: current ? current.videoId : null, averageMs, waitUntil: batch.waitUntil, now: Date.now()};
     },

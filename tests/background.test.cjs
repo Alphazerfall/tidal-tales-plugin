@@ -13,18 +13,30 @@ function harness(options={}) {
             async update(id, values) { Object.assign(rows.find(r=>r.id===id)||{}, values); },
             async clear() { rows.length=0; },
             toCollection() { return {async modify(fn) { rows.forEach(fn); }}; },
-            where(query) { let predicate=r=>Object.entries(query).every(([k,v])=>r[k]===v); return {
-                filter(fn) { const prev=predicate; predicate=r=>prev(r)&&fn(r); return this; },
-                async first() { if(options.beforeFirst) await options.beforeFirst(name); return rows.find(predicate); }
-            }; }
+            async count() { return rows.length; },
+            // where({a,b}), where('data.x').equals(v)/anyOf([..]); orderBy('[a+b]').keys() for compound indexes.
+            where(query) {
+                const get=(r,key)=>key.split('.').reduce((v,k)=>v==null?v:v[k],r);
+                const collection=predicate=>({
+                    filter(fn) { const prev=predicate; predicate=r=>prev(r)&&fn(r); return this; },
+                    async first() { if(options.beforeFirst) await options.beforeFirst(name); return rows.find(predicate); },
+                    async toArray() { return rows.filter(predicate); },
+                    async count() { return rows.filter(predicate).length; }
+                });
+                if(typeof query==='string') return {equals:v=>collection(r=>get(r,query)===v), anyOf:vs=>collection(r=>vs.includes(get(r,query)))};
+                return collection(r=>Object.entries(query).every(([k,v])=>r[k]===v));
+            },
+            orderBy(index) { const keys=index.slice(1,-1).split('+');
+                return {async keys() { return rows.filter(r=>keys.every(k=>r[k]!=null)).map(r=>keys.map(k=>r[k])); }}; }
         };
     }
     class Dexie { constructor() { for(const name of ['items','nav','settings']) this[name]=tables[name]=table(name); }
         version(){return {stores(){}};} async transaction(...args){ return args.at(-1)(); } }
     let filter, beforeRequestListener, messageListener;
-    const downloads=[], injected=[];
+    const downloads=[], injected=[], texts={};
     const context={Dexie, console, navigator:{userAgent:'test'}, TextDecoder, URL,
-        tidalStorage:{async save(row){downloads.push(row);return {download_status:'complete',local_files:[]};}},
+        tidalStorage:{async save(row){downloads.push(row);return {download_status:'complete',local_files:[]};},
+            async saveText(filename,text){texts[filename]=text;return {status:options.saveTextStatus||'complete'};}},
         browser:{tabs:{get:async()=>({url:options.tabUrl||'https://www.tiktok.com/'}),onRemoved:{addListener(){}},
                 onUpdated:{addListener(){},removeListener(){}},
                 executeScript:async(tabId,details)=>{injected.push([tabId,details]);return [{state:'running'}];}},
@@ -32,9 +44,8 @@ function harness(options={}) {
             webRequest:{onBeforeRequest:{addListener(callback){beforeRequestListener=callback;}},filterResponseData(){return filter={write(){},disconnect(){this.disconnected=true;}};}},
             webNavigation:{onCommitted:{addListener(){}},onHistoryStateUpdated:{addListener(){}}}}};
     context.window=context; vm.createContext(context);
-    vm.runInContext(fs.readFileSync('js/zs-background.js','utf8'),context);
-    vm.runInContext(fs.readFileSync('js/batch.js','utf8'),context);
-    return {zs:context.zeeschuimer,tables,downloads,injected,context,getFilter:()=>filter,
+    for(const file of ['js/exports.js','js/zs-background.js','js/batch.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
+    return {zs:context.zeeschuimer,tables,downloads,injected,texts,context,getFilter:()=>filter,
         getBeforeRequestListener:()=>beforeRequestListener,getMessageListener:()=>messageListener};
 }
 test('navigation index increments and ignores subframes',async()=>{
@@ -311,4 +322,32 @@ test('batch refuses to run while TikTok capture is off',async()=>{
     await zs.batch_start();await zs.batch_run;
     assert.equal(opened.length,0);
     assert.match(zs.batch_status().message,/Turn on TikTok/);
+});
+test('collection counts come from indexes and separate download issues',async()=>{
+    const {zs,tables}=harness();await zs.ready;
+    const video=(id,status,extra={})=>({item_id:id,source_platform:'tiktok.com',download_status:status,data:{_tt_type:'video',id},...extra});
+    tables.items.rows.push(video('1','complete'),video('2','pending'),video('3','partial'),video('4',undefined),
+        video('5','not_applicable',{candidate_hashtag:'afd'}),video('5','not_applicable',{candidate_hashtag:'cdu'}),
+        {item_id:'c',source_platform:'tiktok.com',download_status:'not_applicable',data:{_tt_type:'comment',aweme_id:'1'}});
+    assert.deepEqual(JSON.parse(JSON.stringify(await zs.collection_stats())),
+        {total:7,media:4,comments:1,candidates:1,downloads:{complete:1,pending:1,issues:1,unknown:1}});
+});
+test('batch saves each video\'s comments and the report to Downloads',async()=>{
+    const {zs,tables,texts}=await batchHarness({});
+    tables.items.rows.push({id:50,item_id:'7',timestamp_collected:1765202400000,source_platform:'tiktok.com',download_status:'not_applicable',
+        data:{_tt_type:'comment',cid:'7',aweme_id:'111',text:'hallo',create_time:1765202400,user:{unique_id:'x'}}});
+    await zs.batch_load('https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222');
+    await zs.batch_start();await zs.batch_run;
+    const folder=`tidaltales-comments/batches/${zs.batch.id}`;
+    // 222 has no comments, so only its report update is written.
+    assert.deepEqual(Object.keys(texts).sort(),[`${folder}/111.comments.jsonl`,`${folder}/batch-report.json`]);
+    const line=JSON.parse(texts[`${folder}/111.comments.jsonl`]);
+    assert.deepEqual([line.post_id,line.comment_id,line.text,line.run_id],['111','7','hallo',`tidaltales-comments-${zs.batch.id}`]);
+    assert.equal(JSON.parse(texts[`${folder}/batch-report.json`]).items.length,2);
+});
+test('a failed automatic save is reported in the batch status',async()=>{
+    const {zs}=await batchHarness({},{saveTextStatus:'interrupted'});
+    await zs.batch_load('https://www.tiktok.com/@a/video/111');
+    await zs.batch_start();await zs.batch_run;
+    assert.match(zs.batch_status().message,/Could not save batch-report\.json/);
 });

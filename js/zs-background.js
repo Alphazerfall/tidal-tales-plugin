@@ -4,6 +4,11 @@ db.version(1).stores({
     items: '++id, item_id, nav_index, source_platform',
     uploads: '++id', nav: '++id, tab_id, session', settings: 'key'
 });
+// 2.9: indexes for the popup's counts and the batch's per-video comment
+// files. Adding indexes keeps the stored rows; Firefox builds them once.
+db.version(2).stores({
+    items: '++id, item_id, nav_index, source_platform, download_status, data._tt_type, data.aweme_id, [candidate_hashtag+item_id]'
+});
 
 window.zeeschuimer = {
     modules: {}, session: null, tab_url_map: {}, queue: Promise.resolve(), download_jobs: new Map(),
@@ -234,6 +239,21 @@ window.zeeschuimer = {
             }
         }
         return stored;
+    },
+    // Counts for the popup, read from indexes only: it polls every 2 s, and
+    // loading every row (each with a comment's raw JSON) slows down as the
+    // collection grows. Media records are all rows except comments and
+    // hashtag candidates, which are stored as 'not_applicable'.
+    async collection_stats() {
+        await this.ready;
+        const status = values => db.items.where('download_status').anyOf(values).count();
+        const [total, comments, metadataOnly, complete, pending, issues, candidateKeys] = await Promise.all([
+            db.items.count(), db.items.where('data._tt_type').equals('comment').count(),
+            status(['not_applicable']), status(['complete']), status(['pending']), status(['failed', 'partial', 'error']),
+            db.items.orderBy('[candidate_hashtag+item_id]').keys()]);
+        const media = total - metadataOnly;
+        return {total, media, comments, candidates: new Set(candidateKeys.map(key => key[1])).size,
+            downloads: {complete, pending, issues, unknown: media - complete - pending - issues}};
     },
     // TikTok endpoints the comment loader may request directly. TikTok
     // answers these unsigned requests when they carry no cookies, but sends an
