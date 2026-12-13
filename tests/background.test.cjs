@@ -2,6 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
+// A video's public page as TikTok serves it: details in the rehydration JSON.
+const videoPage=item=>`<html><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify({__DEFAULT_SCOPE__:{'webapp.video-detail':{itemInfo:{itemStruct:item}}}})}</script></html>`;
 function harness(options={}) {
     const tables = options.tables || {};
     function table(name) {
@@ -205,7 +207,11 @@ test('direct requests go out without cookies, only to known TikTok endpoints',as
     assert.equal(send({type:'tidal-direct-get',path:'/api/comment/list/'},{id:'self'}),undefined);
     assert.equal(calls.length,1);
     context.fetch=async()=>({ok:false,status:403,text:async()=>'denied'});
-    assert.deepEqual([(await send({type:'tidal-direct-get',path:'/api/item/detail/'})).status,(await send({type:'tidal-direct-get',path:'/api/item/detail/'})).text],[403,'']);
+    assert.deepEqual([(await send({type:'tidal-direct-get',path:'/api/comment/list/'})).status,(await send({type:'tidal-direct-get',path:'/api/comment/list/'})).text],[403,'']);
+    // A video's public page goes out as it is, without API parameters.
+    context.fetch=async(url,init)=>{calls.push([url,init]);return {ok:true,status:200,text:async()=>'<html></html>'};};
+    assert.equal((await send({type:'tidal-direct-get',path:'/@_/video/700',params:{aid:'x'}})).url,'https://www.tiktok.com/@_/video/700');
+    await assert.rejects(send({type:'tidal-direct-get',path:'/@a/video/700/../../x'}),/Unsupported/);
 });
 
 test('directly fetched pages are stored and report how many items were stored',async()=>{
@@ -357,10 +363,10 @@ test('with direct requests on, a batch video is loaded in the background without
     zs.batch_open=async()=>{throw new Error('no tab expected');};
     context.AbortSignal={timeout:()=>null};
     const comment=(cid,total=0)=>({cid,aweme_id:'111',text:'t'+cid,reply_comment_total:total});
-    const pages={'/api/item/detail/':{statusCode:0,itemInfo:{itemStruct:{id:'111',author:{uniqueId:'a'},stats:{commentCount:3}}}},
+    const pages={'/@a/video/111':videoPage({id:'111',author:{uniqueId:'a'},stats:{commentCount:3}}),
         '/api/comment/list/':{status_code:0,comments:[comment('1',1),comment('2')],has_more:0,cursor:2,total:3},
         '/api/comment/list/reply/':{status_code:0,comments:[{...comment('3'),reply_id:'1'}],has_more:0,cursor:1}};
-    context.fetch=async url=>({ok:true,status:200,text:async()=>JSON.stringify(pages[new URL(url).pathname])});
+    context.fetch=async url=>{const body=pages[new URL(url).pathname];return {ok:true,status:200,text:async()=>typeof body==='string'?body:JSON.stringify(body)};};
     await zs.batch_load('https://www.tiktok.com/@a/video/111');
     await zs.batch_start();await zs.batch_run;
     const item=zs.batch.items[0];
@@ -383,13 +389,13 @@ test('private videos and their comments are not stored; the batch skips them',as
     zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];
     context.AbortSignal={timeout:()=>null};
     const requested=[];
-    const pages={'/api/item/detail/':{statusCode:0,itemInfo:{itemStruct:{id:'999',author:{uniqueId:'p',privateAccount:true}}}},
+    const pages={'/@_/video/999':videoPage({id:'999',author:{uniqueId:'p',privateAccount:true}}),
         '/api/comment/list/':{status_code:0,comments:[{cid:'1',aweme_id:'999',text:'x'}],has_more:0,cursor:1,total:1}};
-    context.fetch=async url=>{const path=new URL(url).pathname;requested.push(path);return {ok:true,status:200,text:async()=>JSON.stringify(pages[path])};};
+    context.fetch=async url=>{const path=new URL(url).pathname;requested.push(path);const body=pages[path];return {ok:true,status:200,text:async()=>typeof body==='string'?body:JSON.stringify(body)};};
     await zs.batch_load('999');
     await zs.batch_start();await zs.batch_run;
     assert.deepEqual([zs.batch.items[0].state,zs.batch_status().skipped],['skipped',1]);
-    assert.deepEqual(requested,['/api/item/detail/']);
+    assert.deepEqual(requested,['/@_/video/999']);
     // Passive capture: a comment arriving after its private video is dropped too.
     await zs.parse_request(JSON.stringify(pages['/api/comment/list/']),'https://www.tiktok.com/@_/video/999',
         'https://www.tiktok.com/api/comment/list/?aweme_id=999',-1);

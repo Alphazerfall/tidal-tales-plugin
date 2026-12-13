@@ -270,17 +270,20 @@ window.zeeschuimer = {
     // answers these unsigned requests when they carry no cookies, but sends an
     // empty body when they carry the browser's TikTok cookies; sending them
     // from here without cookies also keeps them apart from the user's account.
-    DIRECT_PATHS: ['/api/item/detail/', '/api/comment/list/', '/api/comment/list/reply/',
+    DIRECT_PATHS: ['/api/comment/list/', '/api/comment/list/reply/',
         '/api/challenge/detail/', '/api/challenge/item_list/'],
+    // A video's public page, for its details (see the loader's run()).
+    VIDEO_PAGE: /^\/@[\w.]+\/(?:video|photo)\/\d+$/,
     DIRECT_TIMEOUT_MS: 15000,
     // The page is stored here, as if the tab had loaded it: the response
     // listener ignores requests without a tab, so it never sees this one.
     async direct_get(message, tab) {
         const path = String(message && message.path || '');
-        if (!this.DIRECT_PATHS.includes(path)) throw new Error(`Unsupported TikTok request: ${path}`);
+        const videoPage = this.VIDEO_PAGE.test(path);
+        if (!videoPage && !this.DIRECT_PATHS.includes(path)) throw new Error(`Unsupported TikTok request: ${path}`);
         const url = new URL(path, 'https://www.tiktok.com');
-        url.searchParams.set('aid', '1988');
-        const params = message.params && typeof message.params === 'object' ? message.params : {};
+        const params = !videoPage && message.params && typeof message.params === 'object' ? message.params : {};
+        if (!videoPage) url.searchParams.set('aid', '1988');
         for (const [key, value] of Object.entries(params)) {
             if (/^[A-Za-z_]+$/.test(key) && ['string', 'number'].includes(typeof value)) url.searchParams.set(key, String(value));
         }

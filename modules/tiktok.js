@@ -56,7 +56,7 @@
         } else if (scope?.['webapp.video-detail']?.itemInfo?.itemStruct) {
             items = [scope['webapp.video-detail'].itemInfo.itemStruct];
         } else if (data.itemInfo?.itemStruct) {
-            // /api/item/detail/, which the comment loader requests for the open video.
+            // /api/item/detail/, as TikTok's own pages request it.
             items = [data.itemInfo.itemStruct];
         } else if (data.ItemModule && typeof data.ItemModule === 'object') {
             items = Object.values(data.ItemModule);

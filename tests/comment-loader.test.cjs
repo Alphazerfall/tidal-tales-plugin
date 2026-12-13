@@ -36,6 +36,11 @@ function fakeEnv({total = 50, perScroll = 20, replies = 0} = {}) {
     return env;
 }
 
+function videoPage(item) {
+    const json = JSON.stringify({__DEFAULT_SCOPE__: {'webapp.video-detail': {itemInfo: {itemStruct: item}}}});
+    return `<html><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${json}</script></html>`;
+}
+
 // A fake comment API: `total` top-level comments, every third one with
 // `replies` replies. The video detail announces `announced` comments (by
 // default exactly what exists). `firstWalkStopsAt` ends the first walk of the
@@ -49,9 +54,8 @@ function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, 
     // The background reports how many items it stored from each page.
     const page = (path, data) => ({url: path, text: JSON.stringify(data), stored: (data.comments || []).length});
     env.fetchPage = async (path, params) => {
-        if (path === '/api/item/detail/') {
-            return page(path, {statusCode: 0, itemInfo: {itemStruct: {id: '700', stats: {commentCount: count}}}});
-        }
+        // The video's public page, with its details in the rehydration JSON.
+        if (path === '/@a/video/1') return {url: path, stored: 1, text: videoPage({id: '700', stats: {commentCount: count}})};
         env.requests.push([path, params]);
         if (env.requests.length > failAfter) return null;
         const cursor = Number(params.cursor);
@@ -134,8 +138,8 @@ test('API mode pages through comments and replies until has_more ends', async ()
     const top = env.requests.filter(([path]) => !path.endsWith('/reply/'));
     assert.deepEqual(top.map(([, params]) => params.cursor), [0, 50, 100]);
     assert.equal(env.rounds, 0);
-    // Every page, including the video detail, is handed to the extension.
-    assert.deepEqual([status.saved, status.total, status.requests, status.retries], [120 + 40 * 60, 120 + 40 * 60, env.requests.length + 1, 0]);
+    // Every page, including the video's own page, is stored; "saved" counts the video too.
+    assert.deepEqual([status.saved, status.total, status.requests, status.retries], [120 + 40 * 60 + 1, 120 + 40 * 60, env.requests.length + 1, 0]);
     assert.ok(status.endedAt > status.startedAt);
 });
 
@@ -190,7 +194,7 @@ test('API refusal at start falls back to scrolling; refusal mid-run stops with a
 
 test('refused direct requests are described in the status', async () => {
     const empty = apiEnv();
-    empty.fetchPage = async path => path === '/api/item/detail/' ? null : {url: path, status: 200, text: ''};
+    empty.fetchPage = async path => path.startsWith('/@') ? null : {url: path, status: 200, text: ''};
     const second = factory()(empty);
     second.command({action: 'start'});
     assert.match((await settle(second)).lastError, /empty response/);
@@ -299,7 +303,7 @@ test('a persistent gap is reported as coverage, and limits skip the second pass'
 test('the comment target falls back to the page when the detail request fails', async () => {
     const env = apiEnv({total: 10});
     const original = env.fetchPage;
-    env.fetchPage = async (path, params) => path === '/api/item/detail/' ? null : original(path, params);
+    env.fetchPage = async (path, params) => path.startsWith('/@') ? null : original(path, params);
     env.pageCommentCount = () => 1308;
     const loader = factory()(env);
     loader.command({action: 'start', options: {includeReplies: false}});

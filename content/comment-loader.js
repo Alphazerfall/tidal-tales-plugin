@@ -4,8 +4,8 @@
  *   (stored as sampling candidates by the extension).
  *
  * Two modes:
- * - API (fast, "Direct requests"): request TikTok's video detail, comment and
- *   reply endpoints page by page. The extension's background sends them
+ * - API (fast, "Direct requests"): request the video's public page (for its
+ *   details), then TikTok's comment and reply endpoints page by page. The extension's background sends them
  *   without cookies, stores what each page contains and reports how many
  *   items it stored (see direct_get in zs-background.js).
  * - Scroll (fallback, or with Direct requests off): scroll the comment list
@@ -35,7 +35,9 @@
     const EXPAND_TEXT = /\b(view|show|load)\b|antwort|weitere|mehr/i;
     const HIDE_TEXT = /\bhide\b|ausblenden|verbergen/i;
 
-    const VIDEO_DETAIL = '/api/item/detail/';
+    // The video's public page (/@user/video/<id>; "_" works as the user).
+    const VIDEO_PAGE = /^\/@[^/]+\/(?:video|photo)\/\d+/;
+    const REHYDRATION = /<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/;
     const COMMENT_LIST = '/api/comment/list/';
     const REPLY_LIST = '/api/comment/list/reply/';
     const CHALLENGE_DETAIL = '/api/challenge/detail/';
@@ -288,14 +290,16 @@
             if (videoId) {
                 // The video's own metadata, so it is captured even when the page
                 // got it from an earlier (filtered) feed or profile response. Its
-                // comment count is the collection target. A refusal here only
-                // matters for the comments below.
+                // comment count is the collection target. It comes from the
+                // video's public page: TikTok's detail API (/api/item/detail/)
+                // answers cookieless requests with an empty body. A refusal here
+                // only matters for the comments below.
                 update({requests: status.requests + 1, message: 'Loading the video details…'});
                 try {
-                    const page = await env.fetchPage(VIDEO_DETAIL, {itemId: videoId});
-                    if (page && page.text) {
-                        countSaved(page);
-                        const item = JSON.parse(page.text).itemInfo.itemStruct;
+                    const page = await env.fetchPage(env.path().match(VIDEO_PAGE)[0], {});
+                    if (page && page.text) countSaved(page);
+                    const item = rehydratedItem(page.text.match(REHYDRATION)[1], videoId);
+                    if (item) {
                         if (restricted(item)) {
                             update({restricted: true});
                             return finish('done', RESTRICTED);
@@ -375,6 +379,13 @@
         return Boolean(item) && [item.privateItem, item.secret, item.forFriend, author.privateAccount, author.secret].includes(true);
     }
 
+    // The video described by a page's rehydration JSON, if it is `videoId`
+    // (TikTok switches videos without reloading the page).
+    function rehydratedItem(json, videoId) {
+        const item = JSON.parse(json).__DEFAULT_SCOPE__['webapp.video-detail'].itemInfo.itemStruct;
+        return String(item.id) === videoId ? item : null;
+    }
+
     // A positive TikTok counter from statsV2 or stats, or null.
     function statCount(holder, key) {
         const stats = holder && (holder.statsV2 || holder.stats) || {};
@@ -427,15 +438,19 @@
                 try { return match ? decodeURIComponent(match[1]).toLowerCase() : null; } catch (_) { return null; }
             },
             // From the page: its rehydration data (only if it describes this
-            // video; TikTok switches videos without reloading), else the count
-            // shown next to the comment icon, which may be rounded ("14.1K").
+            // video), else the count shown next to the comment icon, which may
+            // be rounded ("14.1K"). A video page also holds the feed's other
+            // videos, so only a count on screen belongs to the open one.
             pageCommentCount(videoId) {
                 try {
                     const script = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
-                    const item = JSON.parse(script.textContent).__DEFAULT_SCOPE__['webapp.video-detail'].itemInfo.itemStruct;
-                    if (String(item.id) === videoId && commentCount(item)) return commentCount(item);
+                    const count = commentCount(rehydratedItem(script.textContent, videoId));
+                    if (count) return count;
                 } catch (_) { /* fall back to the visible count */ }
-                const shown = document.querySelector(SELECTORS.commentCount);
+                const shown = all(SELECTORS.commentCount).find(element => {
+                    const box = element.getBoundingClientRect();
+                    return box.width > 0 && box.bottom > 0 && box.top < window.innerHeight;
+                });
                 return shown ? parseCount(shown.textContent) : null;
             },
             // The tag page embeds the challenge ID in its rehydration data.
