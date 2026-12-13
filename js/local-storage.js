@@ -26,19 +26,6 @@
         return firstUrl(value.url || value.uri);
     }
 
-    function imageUrl(node) {
-        const candidates = node && node.image_versions2 && node.image_versions2.candidates;
-        const resources = node && node.display_resources;
-        return (Array.isArray(candidates) && firstUrl(candidates[0])) ||
-            (Array.isArray(resources) && resources.length && firstUrl(resources[resources.length - 1] && (resources[resources.length - 1].src || resources[resources.length - 1]))) ||
-            firstUrl(node && (node.display_url || node.display_uri || node.image_url));
-    }
-
-    function videoUrl(node) {
-        const versions = node && node.video_versions;
-        return (Array.isArray(versions) && firstUrl(versions[0])) || firstUrl(node && node.video_url);
-    }
-
     function extension(url, fallback) {
         try {
             const match = new URL(url).pathname.match(/\.([a-zA-Z0-9]{2,5})$/);
@@ -49,79 +36,38 @@
         return fallback;
     }
 
-    function platformOf(row, data) {
-        const source = String((row && row.source_platform) || data.source_platform || "").toLowerCase();
-        if (source.includes("tiktok")) return "tiktok";
-        if (source.includes("instagram")) return "instagram";
-        if (data.aweme_id || data.awemeId || (data.author && (data.author.uniqueId || data.author.unique_id))) return "tiktok";
-        return "instagram";
-    }
-
-    function isStory(row, data) {
-        const kind = String(data._tt_type || data.__tidal_content_type || data.content_type || data.product_type || "").toLowerCase();
-        return kind === "story" || kind === "stories" || Boolean(data.expiring_at) ||
-            String((row && row.module_name) || "").toLowerCase() === "stories";
-    }
-
+    // Files for one TikTok item: its raw JSON, then the video (or the images
+    // of a photo post) and the cover, below tiktok/<username>/<id>.
     function plan(row) {
-        const data = row && row.data && typeof row.data === "object" ? row.data : (row || {});
-        const platform = platformOf(row || {}, data);
-        const username = segment(
-            data.user && (data.user.username || data.user.unique_id || data.user.uniqueId) ||
-            data.owner && data.owner.username ||
-            data.author && typeof data.author === "object" && (data.author.uniqueId || data.author.unique_id || data.author.nickname) ||
-            typeof data.author === "string" && data.author ||
-            data.username,
-            "unknown"
-        );
-        const id = segment(data.pk || data.id || data.aweme_id || data.awemeId || data.code, "unknown");
-        const story = platform === "instagram" && isStory(row || {}, data);
-        const base = story ? `${ROOT}/${username}/${id}` : `${ROOT}/${platform}/${username}/${id}`;
+        const data = row && row.data && typeof row.data === "object" ? row.data : {};
+        const author = data.author;
+        const username = segment(author && typeof author === "object" ? (author.uniqueId || author.unique_id || author.nickname) : author, "unknown");
+        const id = segment(data.id || data.aweme_id, "unknown");
+        const base = `${ROOT}/tiktok/${username}/${id}`;
         const result = [{ filename: `${base}.json`, type: "metadata", data: data }];
 
-        if (platform === "instagram") {
-            const graphChildren = data.edge_sidecar_to_children && data.edge_sidecar_to_children.edges;
-            const nodes = Array.isArray(data.carousel_media) && data.carousel_media.length ? data.carousel_media :
-                (Array.isArray(graphChildren) && graphChildren.length ? graphChildren.map(edge => edge.node || edge) : [data]);
-            nodes.forEach((node, index) => {
-                const suffix = nodes.length > 1 ? `_${index + 1}` : "";
-                const video = videoUrl(node);
-                const image = imageUrl(node);
-                if (video) result.push({ filename: `${base}${suffix}.${extension(video, "mp4")}`, type: "video", url: video });
-                if (image) result.push({ filename: `${base}${suffix}.${extension(image, "jpg")}`, type: "image", url: image });
-                const productType = String(node.product_type || "").toLowerCase();
-                if (!video && (node.is_video === true || Number(node.media_type) === 2 || ["GraphVideo", "XIGPolarisVideoMedia"].includes(node.__typename) || ["clips", "reels", "video"].includes(productType))) {
-                    result.push({ filename: `${base}${suffix}.mp4`, type: "video", missing: true, error: "Video URL is missing from the captured metadata" });
-                } else if (!video && !image) {
-                    result.push({ filename: `${base}${suffix}.jpg`, type: "image", missing: true, error: "Media URL is missing from the captured metadata" });
-                }
+        const video = firstUrl(data.video && (data.video.playAddr || data.video.downloadAddr || data.video.play_addr || data.video.download_addr)) ||
+            firstUrl(data.playAddr || data.downloadAddr || data.video_url);
+        if (video) result.push({ filename: `${base}.${extension(video, "mp4")}`, type: "video", url: video });
+
+        const images = data.imagePost && (data.imagePost.images || data.imagePost.imageList) || data.images;
+        if (Array.isArray(images)) {
+            images.forEach((image, index) => {
+                const url = firstUrl(image && (image.displayImage || image.imageURL || image.imageUrl || image));
+                if (url) result.push({ filename: `${base}_${index + 1}.${extension(url, "jpg")}`, type: "image", url: url });
             });
-        } else {
-            const video = firstUrl(data.video && (data.video.playAddr || data.video.downloadAddr || data.video.play_addr || data.video.download_addr)) ||
-                firstUrl(data.playAddr || data.downloadAddr || data.video_url);
-            if (video) result.push({ filename: `${base}.${extension(video, "mp4")}`, type: "video", url: video });
+        }
 
-            const images = data.imagePost && (data.imagePost.images || data.imagePost.imageList) || data.images;
-            if (Array.isArray(images)) {
-                images.forEach((image, index) => {
-                    const url = firstUrl(image && (image.displayImage || image.imageURL || image.imageUrl || image));
-                    if (url) result.push({ filename: `${base}_${index + 1}.${extension(url, "jpg")}`, type: "image", url: url });
-                });
-            }
-
-            const cover = !video ? "" : firstUrl(data.video && (data.video.cover || data.video.originCover || data.video.dynamicCover));
-            if (cover) result.push({ filename: `${base}_cover.${extension(cover, "jpg")}`, type: "image", url: cover });
-            if (!video && !(Array.isArray(images) && images.length)) {
-                result.push({ filename: `${base}.mp4`, type: "video", missing: true, error: "Video URL is missing from the captured metadata" });
-            }
+        const cover = !video ? "" : firstUrl(data.video && (data.video.cover || data.video.originCover || data.video.dynamicCover));
+        if (cover) result.push({ filename: `${base}_cover.${extension(cover, "jpg")}`, type: "image", url: cover });
+        if (!video && !(Array.isArray(images) && images.length)) {
+            result.push({ filename: `${base}.mp4`, type: "video", missing: true, error: "Video URL is missing from the captured metadata" });
         }
         // TikTok's CDN requires the browsing origin even when the signed URL
         // and session cookies are valid. Use only the origin, never a user's
-        // page path/query, and keep it off metadata and other platforms.
-        if (platform === "tiktok") {
-            for (const task of result) {
-                if (task.url) task.headers = [{name: "Referer", value: "https://www.tiktok.com/"}];
-            }
+        // page path/query, and keep it off metadata.
+        for (const task of result) {
+            if (task.url) task.headers = [{name: "Referer", value: "https://www.tiktok.com/"}];
         }
         return result;
     }

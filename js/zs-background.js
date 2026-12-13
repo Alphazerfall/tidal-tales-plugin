@@ -9,9 +9,9 @@ window.zeeschuimer = {
     modules: {}, session: null, tab_url_map: {}, queue: Promise.resolve(), download_jobs: new Map(),
     capture_settings: null, capture_revision: 0, settings_queue: Promise.resolve(),
     capture_defaults: {paused: false,
-        // Instagram is not captured in this TikTok-only variant (no host
-        // permission or parser); the switches stay for stored settings.
-        modules: {stories: false, posts: false, reels: false, tiktok: true, comments: true},
+        // TikTok only; Instagram switches saved by versions before 2.8 are
+        // ignored when the settings load.
+        modules: {tiktok: true, comments: true},
         // TikTok options: capture only the video in the address bar (not feeds,
         // suggestions or preloads), and start the comment loader when one opens.
         // cookielessRequests replaces 2.5's directRequests (page requests with
@@ -95,7 +95,6 @@ window.zeeschuimer = {
         try {
             const host = new URL(url).hostname;
             if (host === 'tiktok.com' || host.endsWith('.tiktok.com')) return 'tiktok.com';
-            if (host === 'instagram.com' || host.endsWith('.instagram.com')) return 'instagram.com';
         } catch (_) { /* Ignore malformed request URLs. */ }
         return null;
     },
@@ -117,29 +116,20 @@ window.zeeschuimer = {
     },
     platform_enabled(platform) {
         if (!this.capture_settings || this.capture_settings.paused) return false;
-        if (platform === 'tiktok.com') return this.capture_settings.modules.tiktok || this.capture_settings.modules.comments;
-        if (platform === 'instagram.com') {
-            return this.capture_settings.modules.stories || this.capture_settings.modules.posts || this.capture_settings.modules.reels;
-        }
-        return false;
+        return platform === 'tiktok.com' && (this.capture_settings.modules.tiktok || this.capture_settings.modules.comments);
     },
     // How an item is captured: null (skipped), 'full' (stored, media
     // downloaded), or 'candidate' (TikTok video listed on a hashtag page while
     // "only the open video" is on: stored as metadata for sampling, no media).
     capture_mode(platform, item, pageUrl) {
         if (!this.platform_enabled(platform)) return null;
-        const kind = String(item && item._tt_type || '').toLowerCase();
+        const comment = String(item && item._tt_type || '').toLowerCase() === 'comment';
         const settings = this.capture_settings;
-        if (platform === 'tiktok.com') {
-            const enabled = kind === 'comment' ? settings.modules.comments : settings.modules.tiktok;
-            if (!enabled) return null;
-            if (!settings.options.openVideoOnly) return 'full';
-            const openId = this.tiktok_video_id(pageUrl);
-            if (openId) return String(kind === 'comment' ? item.aweme_id : item.id) === openId ? 'full' : null;
-            return kind !== 'comment' && this.tiktok_hashtag(pageUrl) ? 'candidate' : null;
-        }
-        const enabled = {story: settings.modules.stories, reel: settings.modules.reels, post: settings.modules.posts}[kind];
-        return enabled ? 'full' : null;
+        if (!(comment ? settings.modules.comments : settings.modules.tiktok)) return null;
+        if (!settings.options.openVideoOnly) return 'full';
+        const openId = this.tiktok_video_id(pageUrl);
+        if (openId) return String(comment ? item.aweme_id : item.id) === openId ? 'full' : null;
+        return !comment && this.tiktok_hashtag(pageUrl) ? 'candidate' : null;
     },
     enqueue(operation) {
         const work = this.queue.then(() => this.ready).then(operation);
@@ -230,7 +220,7 @@ window.zeeschuimer = {
                     source_platform: platform, source_platform_url, source_url,
                     user_agent: navigator.userAgent, data,
                     download_status: metadataOnly ? 'not_applicable' : 'pending', local_files: []};
-                if (hashtag && platform === 'tiktok.com' && item._tt_type !== 'comment') row.candidate_hashtag = hashtag;
+                if (hashtag && item._tt_type !== 'comment') row.candidate_hashtag = hashtag;
                 if (existing) { row.id = existing.id; await db.items.update(row.id, row); }
                 else row.id = await db.items.add(row);
                 if (metadataOnly) continue;

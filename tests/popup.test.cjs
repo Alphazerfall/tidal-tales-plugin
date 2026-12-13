@@ -39,44 +39,8 @@ test('exports only recorded local files as actual paths', () => {
     assert.equal(row['JSON Paths'], 'tidaltales/tiktok/alice/42.json');
     assert.equal(row['Video Paths'], '');
     assert.equal(row['Download Errors'], 'tidaltales/tiktok/alice/42.mp4: NETWORK_FAILED');
-    assert.equal(row['Legacy Expected Video Path'], '');
-});
-
-test('keeps old story paths separate and marks them unverified', () => {
-    const { toExportRow } = loadPopup();
-    const row = toExportRow({
-        item_id: '99',
-        source_platform: 'instagram.com',
-        data: {
-            pk: '99', expiring_at: 1700000000, user: { username: 'alice' },
-            video_versions: [{ url: 'https://cdn.test/video.mp4' }]
-        }
-    });
-    assert.equal(row['Content Type'], 'Story');
-    assert.equal(row['Video Paths'], '');
-    assert.equal(row['Legacy Expected Video Path'], 'tidaltales/alice/99.mp4');
-    assert.equal(row['Download Status'], 'unknown (legacy paths unverified)');
-});
-
-test('maps Graph Instagram metadata and builds a canonical post URL', () => {
-    const { toExportRow } = loadPopup();
-    const row = toExportRow({
-        item_id: 'internal-id',
-        source_platform: 'instagram.com',
-        source_platform_url: 'https://www.instagram.com/alice/',
-        data: {
-            _tt_type: 'post', shortcode: 'ABC123', taken_at_timestamp: 1700000000,
-            owner: { id: '7', username: 'alice', is_verified: true },
-            edge_media_to_caption: { edges: [{ node: { text: 'Graph caption' } }] },
-            edge_media_preview_like: { count: 11 }, edge_media_preview_comment: { count: 4 }
-        }
-    });
-    assert.equal(row.Username, 'alice');
-    assert.equal(row.Caption, 'Graph caption');
-    assert.equal(row.Likes, 11);
-    assert.equal(row.Comments, 4);
-    assert.equal(row.Permalink, 'https://www.instagram.com/p/ABC123/');
-    assert.equal(row['Source Page URL'], 'https://www.instagram.com/alice/');
+    assert.equal(row.Permalink, 'https://www.tiktok.com/@alice/video/42');
+    assert.equal(row.Caption, 'hello');
 });
 
 test('escapes CSV formulas, quotes and newlines', () => {
@@ -87,14 +51,14 @@ test('escapes CSV formulas, quotes and newlines', () => {
 test('collection counts include disabled modules and separate download issues', () => {
     const {summarizeItems} = loadPopup();
     const summary = summarizeItems([
-        {source_platform:'instagram.com',data:{_tt_type:'story'},download_status:'complete'},
-        {source_platform:'instagram.com',data:{_tt_type:'reel'},download_status:'pending'},
+        {source_platform:'tiktok.com',data:{_tt_type:'video'},download_status:'complete'},
+        {source_platform:'tiktok.com',data:{_tt_type:'video'},download_status:'pending'},
         {source_platform:'tiktok.com',data:{_tt_type:'video'},download_status:'partial'},
-        {source_platform:'tiktok.com',data:{_tt_type:'post'}},
+        {source_platform:'tiktok.com',data:{_tt_type:'video',imagePost:{}}},
         {source_platform:'tiktok.com',data:{_tt_type:'comment'},download_status:'not_applicable'},
     ]);
     assert.deepEqual(JSON.parse(JSON.stringify(summary)), {
-        total:5,counts:{stories:1,posts:0,reels:1,tiktok:2,comments:1,candidates:0},downloads:{complete:1,pending:1,issues:1,unknown:1}
+        total:5,counts:{tiktok:4,comments:1,candidates:0},downloads:{complete:1,pending:1,issues:1,unknown:1}
     });
 });
 
@@ -107,21 +71,18 @@ function controlHarness(setCaptureSettings) {
     const popup = loadPopup({document,browser:{extension:{getBackgroundPage:()=>({zeeschuimer:{setCaptureSettings}})}}});
     return {popup,elements};
 }
-const allModules = {stories:true,posts:true,reels:true,tiktok:true,comments:true};
+const allModules = {tiktok:true,comments:true};
 
 test('pause preserves individual switch choices and resume action', () => {
     const {popup,elements}=controlHarness();
-    popup.renderCaptureSettings({paused:true,modules:{...allModules,reels:false}});
+    popup.renderCaptureSettings({paused:true,modules:{...allModules,comments:false}});
     assert.equal(elements.get('capture-state').textContent,'Capture paused');
     assert.equal(elements.get('pause-capture').textContent,'Resume capture');
-    assert.equal(elements.get('capture-reels').checked,false);
-    assert.equal(elements.get('capture-stories').checked,true);
-    popup.renderCaptureSettings({paused:false,modules:{stories:false,posts:false,reels:false,tiktok:false,comments:false}});
+    assert.equal(elements.get('capture-comments').checked,false);
+    assert.equal(elements.get('capture-tiktok').checked,true);
+    popup.renderCaptureSettings({paused:false,modules:{tiktok:false,comments:false}});
     assert.equal(elements.get('capture-state').textContent,'All modules off');
     assert.equal(elements.get('pause-capture').disabled,true);
-    // A stale saved Instagram switch does not count as capturing.
-    popup.renderCaptureSettings({paused:false,modules:{stories:true,posts:false,reels:false,tiktok:false,comments:false}});
-    assert.equal(elements.get('capture-state').textContent,'All modules off');
 });
 
 test('failed settings save restores confirmed settings and reports failure',async()=>{
@@ -137,12 +98,12 @@ test('capture switches are locked until their change is persisted',async()=>{
     let resolve;
     const {popup,elements}=controlHarness(()=>new Promise(r=>{resolve=r;}));
     popup.renderCaptureSettings({paused:false,modules:{...allModules}});
-    const pending=popup.saveCaptureSettings({modules:{reels:false}});
-    assert.equal(elements.get('capture-reels').disabled,true);
-    resolve({paused:false,modules:{...allModules,reels:false}});
+    const pending=popup.saveCaptureSettings({modules:{comments:false}});
+    assert.equal(elements.get('capture-comments').disabled,true);
+    resolve({paused:false,modules:{...allModules,comments:false}});
     await pending;
-    assert.equal(elements.get('capture-reels').checked,false);
-    assert.equal(elements.get('capture-reels').disabled,false);
+    assert.equal(elements.get('capture-comments').checked,false);
+    assert.equal(elements.get('capture-comments').disabled,false);
 });
 
 test('maps raw TikTok comments to the Apify comments dataset shape', () => {

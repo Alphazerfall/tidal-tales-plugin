@@ -1,10 +1,9 @@
 const CSV_HEADERS = [
     'Database ID', 'Platform', 'Content Type', 'Item ID', 'Collected At', 'Posted At',
     'Username', 'User ID', 'Caption', 'Permalink', 'Media Type', 'Duration (s)',
-    'Expiration', 'Is Verified', 'Likes', 'Comments', 'Shares', 'Plays',
+    'Is Verified', 'Likes', 'Comments', 'Shares', 'Plays',
     'Download Status', 'JSON Paths', 'Image Paths', 'Video Paths', 'Other Local Paths',
-    'File Statuses', 'Download Errors', 'Legacy Expected JSON Path',
-    'Legacy Expected Image Path', 'Legacy Expected Video Path', 'Source Page URL',
+    'File Statuses', 'Download Errors', 'Source Page URL',
     'Source Request URL', 'Raw Data JSON'
 ];
 
@@ -39,46 +38,20 @@ function isoDate(value, milliseconds = false) {
     return Number.isNaN(date.getTime()) ? '' : date.toISOString();
 }
 
-function platformLabel(item) {
-    if (item.source_platform === 'tiktok.com') return 'TikTok';
-    if (['instagram.com', 'instagram-stories'].includes(item.source_platform)) return 'Instagram';
-    return item.source_platform || 'Unknown';
-}
-
-function permalink(item, type) {
+function permalink(item) {
     const data = item.data || {};
-    const explicit = valueAt(data, ['permalink', 'url', 'tiktok_url']);
-    if (typeof explicit === 'string' && /^https?:\/\//i.test(explicit)) return explicit;
-    if (item.source_platform === 'tiktok.com') {
-        const username = valueAt(data, ['author.uniqueId', 'author.unique_id', 'username']);
-        const id = valueAt(data, ['id', 'aweme_id', 'awemeId'], item.item_id);
-        return username && id ? `https://www.tiktok.com/@${username}/video/${id}` : '';
-    }
-    if (item.source_platform === 'instagram.com' && ['Post', 'Reel'].includes(type)) {
-        const code = valueAt(data, ['code', 'shortcode']);
-        if (code) return `https://www.instagram.com/${type === 'Reel' ? 'reel' : 'p'}/${code}/`;
-    }
-    return '';
+    const username = valueAt(data, ['author.uniqueId', 'author.unique_id']);
+    const id = valueAt(data, ['id'], item.item_id);
+    return username && id ? `https://www.tiktok.com/@${username}/video/${id}` : '';
 }
 
+// Records from Instagram capture in versions before 2.7 stay exportable
+// as "Unknown" rows with their raw data.
 function contentType(item) {
     const data = item.data || {};
-    const explicit = asText(data._tt_type).toLowerCase();
-    if (explicit === 'comment') return 'TikTok comment';
-    if (explicit.includes('story')) return 'Story';
-    if (explicit.includes('reel')) return 'Reel';
-    if (explicit.includes('tiktok') || explicit.includes('video')) {
-        return item.source_platform === 'tiktok.com' ? 'TikTok video' : 'Reel';
-    }
-    if (explicit.includes('post') || explicit.includes('photo') || explicit.includes('carousel')) {
-        return item.source_platform === 'tiktok.com' ? 'TikTok post' : 'Post';
-    }
-    if (item.source_platform === 'instagram-stories' || data.expiring_at || data.story_bloks_stickers) return 'Story';
-    if (item.source_platform === 'tiktok.com') return 'TikTok video';
-    const pageUrl = `${item.source_platform_url || ''} ${item.source_url || ''}`;
-    if (/\/reels?\//i.test(pageUrl) || data.product_type === 'clips') return 'Reel';
-    if (item.source_platform === 'instagram.com') return 'Post';
-    return 'Unknown';
+    if (asText(data._tt_type).toLowerCase() === 'comment') return 'TikTok comment';
+    if (item.source_platform !== 'tiktok.com') return 'Unknown';
+    return data.imagePost ? 'TikTok photo post' : 'TikTok video';
 }
 
 function classifyFile(file) {
@@ -109,21 +82,7 @@ function fileDetails(item) {
     return {files, paths, statuses, errors};
 }
 
-function legacyExpectedPaths(item, type) {
-    if (type !== 'Story' || Array.isArray(item.local_files)) return {};
-    const data = item.data || {};
-    const username = valueAt(data, ['user.username', 'username']);
-    const id = valueAt(data, ['pk', 'id'], item.item_id);
-    if (!username || !id) return {};
-    const base = `tidaltales/${username}/${id}`;
-    return {
-        json: `${base}.json`,
-        image: data.image_versions2 ? `${base}.jpg` : '',
-        video: Array.isArray(data.video_versions) && data.video_versions.length ? `${base}.mp4` : ''
-    };
-}
-
-function downloadStatus(item, details, hasLegacyPaths) {
+function downloadStatus(item, details) {
     if (item.download_status != null && item.download_status !== '') return asText(item.download_status);
     if (details.errors.length) return 'failed';
     if (details.files.length) {
@@ -133,43 +92,39 @@ function downloadStatus(item, details, hasLegacyPaths) {
         return statuses.every(status => ['complete', 'completed', 'downloaded', 'exists', 'existing', 'skipped'].includes(status))
             ? 'complete' : 'recorded';
     }
-    return hasLegacyPaths ? 'unknown (legacy paths unverified)' : 'not recorded';
+    return 'not recorded';
 }
 
 function toExportRow(item) {
     const data = item.data || {};
     const type = contentType(item);
     const details = fileDetails(item);
-    const legacy = legacyExpectedPaths(item, type);
     return {
         'Database ID': item.id,
-        'Platform': platformLabel(item),
+        'Platform': item.source_platform === 'tiktok.com' ? 'TikTok' : item.source_platform || 'Unknown',
         'Content Type': type,
-        'Item ID': valueAt(data, ['pk', 'id', 'code'], item.item_id),
+        'Item ID': valueAt(data, ['id'], item.item_id),
         'Collected At': isoDate(item.timestamp_collected, true),
-        'Posted At': isoDate(valueAt(data, ['taken_at', 'taken_at_timestamp', 'createTime', 'create_time', 'unix_timestamp', 'timestamp'])),
-        'Username': valueAt(data, ['user.username', 'owner.username', 'author.uniqueId', 'author.username', 'username', 'author']),
-        'User ID': valueAt(data, ['user.pk', 'user.id', 'owner.id', 'author.id', 'authorId', 'author_id']),
-        'Caption': asText(valueAt(data, ['caption.text', 'edge_media_to_caption.edges.0.node.text', 'caption', 'desc', 'body'])),
-        'Permalink': permalink(item, type),
-        'Media Type': asText(valueAt(data, ['media_type', '__typename', 'product_type', 'video.format'])),
-        'Duration (s)': valueAt(data, ['video_duration', 'video.duration', 'duration']),
-        'Expiration': isoDate(valueAt(data, ['expiring_at'])),
-        'Is Verified': valueAt(data, ['user.is_verified', 'owner.is_verified', 'author.verified', 'verified']),
-        'Likes': valueAt(data, ['like_count', 'edge_media_preview_like.count', 'edge_liked_by.count', 'stats.diggCount', 'likes', 'num_likes']),
-        'Comments': valueAt(data, ['comment_count', 'edge_media_preview_comment.count', 'edge_media_to_comment.count', 'stats.commentCount', 'comments', 'num_comments']),
-        'Shares': valueAt(data, ['stats.shareCount', 'share_count', 'shares']),
-        'Plays': valueAt(data, ['play_count', 'view_count', 'video_view_count', 'stats.playCount', 'plays']),
-        'Download Status': downloadStatus(item, details, Boolean(legacy.json || legacy.image || legacy.video)),
+        'Posted At': isoDate(valueAt(data, ['createTime', 'create_time'])),
+        'Username': valueAt(data, ['author.uniqueId', 'author.unique_id', 'author']),
+        'User ID': valueAt(data, ['author.id', 'authorId']),
+        'Caption': asText(valueAt(data, ['desc'])),
+        'Permalink': permalink(item),
+        'Media Type': asText(valueAt(data, ['video.format'])),
+        'Duration (s)': valueAt(data, ['video.duration']),
+        'Is Verified': valueAt(data, ['author.verified']),
+        // TikTok sends counters in stats and, as strings, in statsV2.
+        'Likes': valueAt(data, ['stats.diggCount', 'statsV2.diggCount']),
+        'Comments': valueAt(data, ['stats.commentCount', 'statsV2.commentCount']),
+        'Shares': valueAt(data, ['stats.shareCount', 'statsV2.shareCount']),
+        'Plays': valueAt(data, ['stats.playCount', 'statsV2.playCount']),
+        'Download Status': downloadStatus(item, details),
         'JSON Paths': details.paths.json.join('; '),
         'Image Paths': details.paths.image.join('; '),
         'Video Paths': details.paths.video.join('; '),
         'Other Local Paths': details.paths.other.join('; '),
         'File Statuses': details.statuses.join('; '),
         'Download Errors': [...details.errors, ...(item.download_error ? [asText(item.download_error)] : [])].join('; '),
-        'Legacy Expected JSON Path': legacy.json || '',
-        'Legacy Expected Image Path': legacy.image || '',
-        'Legacy Expected Video Path': legacy.video || '',
         'Source Page URL': item.source_platform_url || '',
         'Source Request URL': item.source_url || '',
         'Raw Data JSON': asText(data)
@@ -357,7 +312,7 @@ async function getItems() {
 }
 
 function summarizeItems(items) {
-    const counts = {stories: 0, posts: 0, reels: 0, tiktok: 0, comments: 0, candidates: 0};
+    const counts = {tiktok: 0, comments: 0, candidates: 0};
     const downloads = {complete: 0, pending: 0, issues: 0, unknown: 0};
     const candidateIds = new Set();
     for (const item of items) {
@@ -367,9 +322,7 @@ function summarizeItems(items) {
         if (type === 'TikTok comment') { counts.comments++; continue; }
         if (item.candidate_hashtag) candidateIds.add(item.item_id);
         if (isCandidateOnly(item)) continue;
-        const key = item.source_platform === 'tiktok.com' ? 'tiktok' :
-            {Story: 'stories', Post: 'posts', Reel: 'reels'}[type];
-        if (key) counts[key]++;
+        if (item.source_platform === 'tiktok.com') counts.tiktok++;
         const state = asText(item.download_status).toLowerCase();
         if (state === 'complete') downloads.complete++;
         else if (state === 'pending') downloads.pending++;
@@ -386,9 +339,7 @@ let exporting = false;
 
 function renderCaptureSettings(settings) {
     captureSettings = settings;
-    // Only the TikTok switches count; Instagram capture is not offered here
-    // (a stale saved Instagram setting has no host permission to act on).
-    const active = ['tiktok', 'comments'].filter(key => settings.modules[key]).length;
+    const active = Object.values(settings.modules).filter(Boolean).length;
     const collecting = !settings.paused && active > 0;
     document.getElementById('capture-state').textContent = settings.paused ? 'Capture paused' :
         active === 0 ? 'All modules off' : 'Capture on';
@@ -436,10 +387,8 @@ async function updateStats() {
         // A polling response must not overwrite a toggle currently being saved.
         if (!savingSettings) renderCaptureSettings(settings);
         const {counts, downloads, total} = summarizeItems(items);
-        // Instagram counters are no longer shown; their counts are skipped.
         for (const [key, count] of Object.entries(counts)) {
-            const element = document.getElementById(`count-${key}`);
-            if (element) element.textContent = new Intl.NumberFormat().format(count);
+            document.getElementById(`count-${key}`).textContent = new Intl.NumberFormat().format(count);
         }
         const mediaRecords = items.filter(item => !isComment(item) && !isCandidateOnly(item)).length;
         document.getElementById('export-csv').disabled = mediaRecords === 0 || exporting;
