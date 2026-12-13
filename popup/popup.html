@@ -9,7 +9,7 @@
 <body>
     <header>
         <img src="../images/logo-comments-48.png" width="36" height="36" alt="">
-        <div><h1>Tidal Tales <span class="edition">Comments</span></h1><span class="muted">Collect as you browse</span></div>
+        <div><h1>Tidal Tales <span class="edition">Comments</span></h1><span class="muted">TikTok videos and comments</span></div>
         <span class="local-label">Local only</span>
     </header>
 
@@ -21,44 +21,33 @@
         <p id="capture-hint" class="hint">Choose what to collect. Changes save automatically.</p>
 
         <section class="modules" aria-label="Capture modules">
-            <div class="group-heading"><h2>Instagram</h2><span>Records</span></div>
             <div class="module-row">
-                <label for="capture-stories">Stories</label><span class="count" id="count-stories">0</span>
-                <input id="capture-stories" class="switch" type="checkbox" role="switch" data-module="stories" aria-label="Capture Instagram Stories" disabled>
-            </div>
-            <div class="module-row">
-                <label for="capture-posts">Posts <span class="muted inline-note">& carousels</span></label><span class="count" id="count-posts">0</span>
-                <input id="capture-posts" class="switch" type="checkbox" role="switch" data-module="posts" aria-label="Capture Instagram posts" disabled>
-            </div>
-            <div class="module-row">
-                <label for="capture-reels">Reels</label><span class="count" id="count-reels">0</span>
-                <input id="capture-reels" class="switch" type="checkbox" role="switch" data-module="reels" aria-label="Capture Instagram Reels" disabled>
-            </div>
-            <div class="group-heading tiktok-heading"><h2>TikTok</h2></div>
-            <div class="module-row">
-                <label for="capture-tiktok">Videos <span class="muted inline-note">& photo posts</span></label><span class="count" id="count-tiktok">0</span>
+                <label for="capture-tiktok">Videos <span class="muted inline-note">&amp; photo posts</span></label><span class="count" id="count-tiktok">0</span>
                 <input id="capture-tiktok" class="switch" type="checkbox" role="switch" data-module="tiktok" aria-label="Capture TikTok videos and photo posts" disabled>
             </div>
             <div class="module-row">
                 <label for="capture-comments">Comments</label><span class="count" id="count-comments">0</span>
                 <input id="capture-comments" class="switch" type="checkbox" role="switch" data-module="comments" aria-label="Capture TikTok comments" disabled>
             </div>
-            <div class="module-row">
-                <span class="row-label">Hashtag candidates <span class="muted inline-note">metadata only</span></span><span class="count" id="count-candidates">0</span>
-                <span class="switch-spacer"></span>
-            </div>
-            <div class="module-row">
-                <label for="option-openVideoOnly">Only the open video <span class="muted inline-note">skip feeds &amp; suggestions</span></label>
-                <input id="option-openVideoOnly" class="switch" type="checkbox" role="switch" data-option="openVideoOnly" aria-label="Capture only the TikTok video that is open" disabled>
-            </div>
-            <div class="module-row">
-                <label for="option-autoLoadComments">Auto-load comments <span class="muted inline-note">when a video opens</span></label>
-                <input id="option-autoLoadComments" class="switch" type="checkbox" role="switch" data-option="autoLoadComments" aria-label="Load all comments automatically when a TikTok video opens" disabled>
-            </div>
-            <div class="module-row">
-                <label for="option-cookielessRequests">Direct requests <span class="muted inline-note">fast, without cookies; off = scroll</span></label>
-                <input id="option-cookielessRequests" class="switch" type="checkbox" role="switch" data-option="cookielessRequests" aria-label="Load comments with direct requests without cookies instead of scrolling" disabled>
-            </div>
+            <details class="settings">
+                <summary>Settings</summary>
+                <div class="module-row">
+                    <label for="option-openVideoOnly">Only the open video <span class="muted inline-note">skip feeds</span></label>
+                    <input id="option-openVideoOnly" class="switch" type="checkbox" role="switch" data-option="openVideoOnly" aria-label="Capture only the TikTok video that is open" disabled>
+                </div>
+                <div class="module-row">
+                    <label for="option-autoLoadComments">Auto-load comments</label>
+                    <input id="option-autoLoadComments" class="switch" type="checkbox" role="switch" data-option="autoLoadComments" aria-label="Load all comments automatically when a TikTok video opens" disabled>
+                </div>
+                <div class="module-row">
+                    <label for="option-cookielessRequests">Direct requests <span class="muted inline-note">off = scroll</span></label>
+                    <input id="option-cookielessRequests" class="switch" type="checkbox" role="switch" data-option="cookielessRequests" aria-label="Load comments with direct requests without cookies instead of scrolling" disabled>
+                </div>
+                <div class="module-row loader-options">
+                    <label><span id="loader-max-label">Max comments</span> <input id="loader-max" type="number" min="0" step="1" placeholder="All"></label>
+                    <label id="loader-replies-option"><input id="loader-replies" type="checkbox" checked> Replies</label>
+                </div>
+            </details>
         </section>
 
         <section class="comment-loader" aria-label="TikTok loader">
@@ -67,16 +56,12 @@
             <p id="loader-counts" class="loader-line" hidden></p>
             <progress id="loader-progress" max="1" aria-label="Comments loaded of TikTok's count" hidden></progress>
             <p id="loader-rate" class="loader-line muted" hidden></p>
-            <div class="loader-options">
-                <label><span id="loader-max-label">Max comments</span> <input id="loader-max" type="number" min="0" step="1" placeholder="All"></label>
-                <label id="loader-replies-option"><input id="loader-replies" type="checkbox" checked> Include replies</label>
-            </div>
             <button id="loader-toggle" class="quiet-button wide-button" disabled>Load all comments</button>
         </section>
 
-        <section class="batch" aria-label="Batch collection">
-            <h2>Batch collection</h2>
-            <p class="hint">Paste sampled TikTok video URLs (or IDs of collected candidates), one per line. Each video is opened in a background tab; its metadata, media and all comments are saved.</p>
+        <details class="batch" id="batch-section">
+            <summary>Batch collection</summary>
+            <p class="hint">Paste TikTok video URLs or candidate IDs, one per line. Each video opens in a background tab; its metadata, media and comments are saved.</p>
             <textarea id="batch-input" rows="3" spellcheck="false" placeholder="https://www.tiktok.com/@user/video/…" aria-label="TikTok video URLs or IDs, one per line"></textarea>
             <div class="batch-buttons">
                 <button id="batch-load" class="quiet-button">Load list</button>
@@ -86,16 +71,19 @@
             <progress id="batch-progress" max="1" aria-label="Videos processed" hidden></progress>
             <p id="batch-detail" class="loader-line muted" hidden></p>
             <button id="batch-report" class="quiet-button wide-button" disabled>Batch report (JSON)</button>
-        </section>
+        </details>
 
         <section class="collection" aria-label="Collection summary">
             <div class="collection-heading"><h2>Your collection</h2><strong id="collection-total">0 records</strong></div>
             <p id="download-total" class="hint">Loading download status…</p>
             <p id="download-issues" class="notice" hidden></p>
-            <button id="export-csv" class="primary-button" disabled>Export CSV</button>
-            <button id="export-candidates" class="quiet-button wide-button" disabled>Hashtag candidates (JSONL)</button>
-            <button id="export-comments-jsonl" class="quiet-button wide-button" disabled>Comments for seminar (comments.jsonl)</button>
-            <button id="export-comments" class="quiet-button wide-button" disabled>Comments, Apify format (JSON)</button>
+            <button id="export-comments-jsonl" class="primary-button" disabled>Export comments (comments.jsonl)</button>
+            <button id="export-candidates" class="quiet-button wide-button" disabled>Hashtag candidates (<span id="count-candidates">0</span>)</button>
+            <details class="more-exports">
+                <summary>Other formats</summary>
+                <button id="export-comments" class="quiet-button wide-button" disabled>Comments, Apify format (JSON)</button>
+                <button id="export-csv" class="quiet-button wide-button" disabled>Videos (CSV)</button>
+            </details>
             <p class="hint storage-note">Media and JSON save automatically to Downloads / tidaltales-comments.</p>
         </section>
         <div id="status" class="notice" role="status" aria-live="polite" hidden></div>

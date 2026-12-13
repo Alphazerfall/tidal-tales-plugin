@@ -119,6 +119,9 @@ test('pause preserves individual switch choices and resume action', () => {
     popup.renderCaptureSettings({paused:false,modules:{stories:false,posts:false,reels:false,tiktok:false,comments:false}});
     assert.equal(elements.get('capture-state').textContent,'All modules off');
     assert.equal(elements.get('pause-capture').disabled,true);
+    // A stale saved Instagram switch does not count as capturing.
+    popup.renderCaptureSettings({paused:false,modules:{stories:true,posts:false,reels:false,tiktok:false,comments:false}});
+    assert.equal(elements.get('capture-state').textContent,'All modules off');
 });
 
 test('failed settings save restores confirmed settings and reports failure',async()=>{

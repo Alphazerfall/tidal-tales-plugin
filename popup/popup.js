@@ -386,7 +386,9 @@ let exporting = false;
 
 function renderCaptureSettings(settings) {
     captureSettings = settings;
-    const active = Object.values(settings.modules).filter(Boolean).length;
+    // Only the TikTok switches count; Instagram capture is not offered here
+    // (a stale saved Instagram setting has no host permission to act on).
+    const active = ['tiktok', 'comments'].filter(key => settings.modules[key]).length;
     const collecting = !settings.paused && active > 0;
     document.getElementById('capture-state').textContent = settings.paused ? 'Capture paused' :
         active === 0 ? 'All modules off' : 'Capture on';
@@ -396,7 +398,7 @@ function renderCaptureSettings(settings) {
     pause.disabled = savingSettings || (!settings.paused && active === 0);
     document.getElementById('capture-hint').textContent = settings.paused ?
         'No new items are collected. Queued downloads still finish.' : active === 0 ?
-        'Turn on a module to start collecting as you browse.' :
+        'Turn on Videos or Comments to start collecting.' :
         'Choose what to collect. Changes save automatically.';
     for (const [group, prefix] of [['modules', 'capture'], ['options', 'option']]) {
         for (const [key, enabled] of Object.entries(settings[group] || {})) {
@@ -434,8 +436,10 @@ async function updateStats() {
         // A polling response must not overwrite a toggle currently being saved.
         if (!savingSettings) renderCaptureSettings(settings);
         const {counts, downloads, total} = summarizeItems(items);
+        // Instagram counters are no longer shown; their counts are skipped.
         for (const [key, count] of Object.entries(counts)) {
-            document.getElementById(`count-${key}`).textContent = new Intl.NumberFormat().format(count);
+            const element = document.getElementById(`count-${key}`);
+            if (element) element.textContent = new Intl.NumberFormat().format(count);
         }
         const mediaRecords = items.filter(item => !isComment(item) && !isCandidateOnly(item)).length;
         document.getElementById('export-csv').disabled = mediaRecords === 0 || exporting;
@@ -447,7 +451,7 @@ async function updateStats() {
         document.getElementById('download-total').textContent = mediaRecords ?
             `${downloads.complete} complete · ${downloads.pending} pending` +
             (downloads.unknown ? ` · ${downloads.unknown} unverified` : '') :
-            (total ? 'No media records yet.' : 'Nothing collected yet. Browse a supported site to begin.');
+            (total ? 'No media records yet.' : 'Nothing collected yet. Open a TikTok video to begin.');
         const issues = document.getElementById('download-issues');
         issues.hidden = !downloads.issues;
         issues.textContent = `${downloads.issues} record${downloads.issues === 1 ? ' needs' : 's need'} attention. Export CSV for download errors.`;
@@ -713,9 +717,16 @@ function renderBatch() {
     document.getElementById('batch-report').disabled = !batchStatus;
 }
 
+let batchShown = false;
+
 async function refreshBatch() {
     try { batchStatus = background().batch_status(); }
     catch (error) { console.error('Could not read the batch status', error); }
+    // The batch section starts collapsed; open it once if a batch exists.
+    if (batchStatus && !batchShown) {
+        batchShown = true;
+        document.getElementById('batch-section').open = true;
+    }
     renderBatch();
 }
 
