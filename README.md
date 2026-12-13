@@ -1,11 +1,11 @@
-# 💾 Tidal Tales Comments — Local Instagram, TikTok and TikTok Comment Capture for Firefox
+# 💾 Tidal Tales Comments — Local TikTok Video and Comment Capture for Firefox
 [![DOI](https://zenodo.org/badge/668640065.svg)](https://zenodo.org/doi/10.5281/zenodo.13383205)
 [![arXiv](https://img.shields.io/static/v1?message=arXiv:2409.01880&logo=arxiv&labelColor=B31B1B&color=B31B1B&logoColor=white&label=%20
 )](https://doi.org/10.48550/arXiv.2409.01880)
 
 <p align="center"><img alt="A screenshot of Tidal Tales Plugin Pop Up" width="50%" src="images/example_screenshot.png"></p>
 
-The Tidal Tales Plugin is a modified version of the original [Zeeschuimer project](https://github.com/digitalmethodsinitiative/zeeschuimer) designed to capture Instagram Stories, posts, Reels, TikTok videos, and TikTok comments. The project is based on the research and work done by Stijn Peeters for the [Digital Methods Initiative](https://digitalmethods.net).
+The Tidal Tales Plugin is a modified version of the original [Zeeschuimer project](https://github.com/digitalmethodsinitiative/zeeschuimer) designed to capture Instagram Stories, posts, Reels and TikTok videos. This variant (Tidal Tales Comments) captures TikTok videos and comments only; since 2.7 it has no Instagram permission or parser. The project is based on the research and work done by Stijn Peeters for the [Digital Methods Initiative](https://digitalmethods.net).
 
 ## About this variant
 
@@ -21,14 +21,14 @@ This variant has no signed release. Load it as a temporary add-on (see [Developm
 2. In Firefox, open `about:addons`, click the gear icon, and choose **Install Add-on From File…**.
 3. Select the downloaded `.xpi` file and confirm the installation and requested permissions. Installing a newer release with the same extension ID updates the existing installation; you do not need to remove it first.
 
-Once the plugin is installed, browse Instagram Stories, posts or Reels, or TikTok videos. The media files and metadata are downloaded while browsing and stored in your downloads location. When done with the data collection, open the pop-up menu of our plugin and click *Export as CSV* to save a CSV file with all metadata in your download location. The CSV file includes file paths relative to your Downloads directory, download outcomes, platform, and content type. Only completed or previously verified downloads appear as saved media paths. Older records are marked as unverified.
+Once the plugin is installed, browse TikTok videos. The media files and metadata are downloaded while browsing and stored in your downloads location. Under *Your collection → Other formats*, *Videos (CSV)* saves a CSV file with all video metadata in your download location. The CSV file includes file paths relative to your Downloads directory, download outcomes, platform, and content type. Only completed or previously verified downloads appear as saved media paths. Older records are marked as unverified.
 
 
 ### Capture controls
 
-The popup has independent switches for Instagram Stories, posts/carousels, Reels, and TikTok videos/photo posts and TikTok comments. The TikTok switches start enabled and the Instagram switches start disabled, since this variant focuses on TikTok; your choices are saved across extension reloads and browser restarts. **Pause all** stops new capture without changing those choices; **Resume capture** restores them. Queued downloads continue after pausing or disabling a module. Reload a social-media page after resuming if its content was already loaded while capture was off.
+The popup has two switches, TikTok **Videos** (and photo posts) and **Comments**, both on by default; the options below sit under **Settings**, and **Batch collection** and the less common export formats are collapsed. Your choices are saved across extension reloads and browser restarts. **Pause all** stops new capture without changing those choices; **Resume capture** restores them. Queued downloads continue after pausing or disabling a module. Reload a social-media page after resuming if its content was already loaded while capture was off.
 
-Each switch shows its collected record count, including records captured before it was turned off. The collection summary distinguishes completed downloads, pending records, and records needing attention. **Export CSV** exports every post, Story, Reel, and video in the collection, including those from disabled modules. Comments are exported separately (see below). **Manage collection → Clear metadata** removes database records after confirmation, while preserving downloaded files and capture preferences.
+Each switch shows its collected record count, including records captured before it was turned off. The collection summary distinguishes completed downloads, pending records, and records needing attention. **Videos (CSV)** exports every video in the collection (and Instagram records from earlier versions), including those from disabled modules. Comments are exported separately (see below). **Manage collection → Clear metadata** removes database records after confirmation, while preserving downloaded files and capture preferences.
 
 ### TikTok comments
 
@@ -51,7 +51,7 @@ The popup shows the loader's progress for the open tab:
 
 Batch collection has its own progress bar of videos processed.
 
-For a manual run you can set **Max comments** (top-level comments, approximate) or untick **Include replies**; automatic runs load everything. Loading continues if the popup closes; keep the tab open and press **Stop loading** to end early. Switching to another video stops the current run and, with auto-load on, starts the new video. If TikTok stops answering (a rate limit or captcha), the loader retries twice and then stops with a message; wait a while and start again. Faster collection means more requests from your account, so avoid running many videos in parallel.
+For a manual run you can set **Max comments** (top-level comments, approximate) or untick **Replies** under **Settings**; automatic runs load everything. Loading continues if the popup closes; keep the tab open and press **Stop loading** to end early. Switching to another video stops the current run and, with auto-load on, starts the new video. If TikTok stops answering (a rate limit or captcha), the loader retries twice and then stops with a message; wait a while and start again. Faster collection means more requests from your account, so avoid running many videos in parallel.
 
 **Comments, Apify format (JSON)** saves `tidaltales-comments_comments_<timestamp>.json`, an array with one record per comment in the dataset format of Apify's [TikTok Comments Scraper](https://apify.com/clockworks/tiktok-comments-scraper) (`cid`, `text`, `createTime`, `createTimeISO`, `diggCount`, `replyCommentTotal`, `uid`, `uniqueId`, `repliesToId`, `avatarThumbnail`, `likedByAuthor`, `pinnedByAuthor`, `mentions`, `detailedMentions`, `images`, `sticker`, `videoWebUrl`, `submittedVideoUrl`, `input`). Each record also has a `raw` field with the complete comment as TikTok sent it, so fields outside Apify's format (for example the commenter's nickname or region) are kept. Replies have `repliesToId` set to their parent comment. `submittedVideoUrl` and `input` are the page the comment was captured on. Stickers come from TikTok's `cmt_sticker_struct`. Replies that TikTok embeds in their parent comment are exported as their own records, even if the reply thread was not loaded. If a comment was seen more than once, the most recent observation is exported. Comments are not written as individual files and are not part of the CSV export; avatar and image URLs are signed and expire.
 
@@ -60,7 +60,7 @@ For a manual run you can set **Max comments** (top-level comments, approximate) 
 The plugin supports a three-step workflow for building a sample of TikTok videos from hashtags. Filtering and sampling happen in your analysis notebook, so the seed, filters and counts are documented in code.
 
 1. **Collect candidates.** Open a hashtag page (`tiktok.com/tag/<name>`), open the popup, and click **Collect hashtag videos**. The loader pages through the hashtag's video list (`/api/challenge/item_list/`, 30 per request) and the plugin stores each listed video as a *hashtag candidate*: TikTok's metadata only, no media download, tagged with the hashtag. A video found under several hashtags keeps all of them. Repeat for every hashtag. TikTok ranks and caps these lists, so the number collected is usually far below TikTok's overall video count for the hashtag, which the popup shows for comparison.
-2. **Export and sample.** **Hashtag candidates (JSONL)** saves `candidates_<timestamp>.jsonl`, one line per unique video:
+2. **Export and sample.** **Hashtag candidates** saves `candidates_<timestamp>.jsonl`, one line per unique video:
    ```json
    {"record_type": "tiktok_candidate", "post_id": "…", "matched_hashtags": ["afd", "cdu"],
     "first_collected_at": "…", "last_collected_at": "…", "post": { …TikTok's own item… }}
@@ -68,7 +68,7 @@ The plugin supports a three-step workflow for building a sample of TikTok videos
    `post` has TikTok's native fields (`id`, `desc`, `createTime`, `author.uniqueId`, `stats`, `textLanguage`, `challenges`, …). Filter and draw the sample in the notebook.
 3. **Collect the sample.** Paste the sampled videos into **Batch collection**, one per line, as URLs (`https://www.tiktok.com/@user/video/<id>`) or as bare IDs of collected candidates. Click **Load list**, then **Start batch**. The plugin opens each video in one background tab, which captures its metadata and downloads its media (`<id>.json`, `<id>.mp4`, `<id>_cover.jpg` below `tidaltales-comments/tiktok/<username>/`), then loads all comments. It pauses 4–8 s between videos. If TikTok refuses requests, it waits 10 minutes and retries the video, up to three times, then pauses the batch. The popup shows progress, time per video and time left; **Pause batch** / **Resume batch** continue where it stopped, also after a browser restart. **Batch report (JSON)** saves the per-video outcome (comments and replies loaded, whether the video was captured, messages) for your methods section. Background tabs are throttled by Firefox, so a batch runs somewhat slower when its tab is not visible.
 
-**Comments for seminar (comments.jsonl)** saves the comments in the seminar corpus format, one record per line:
+**Export comments (comments.jsonl)** saves the comments in the seminar corpus format, one record per line:
 
 ```json
 {"record_type": "tiktok_comment", "schema_version": 1, "post_id": "…", "comment_id": "…",
@@ -85,7 +85,7 @@ Metadata and media stay on your computer; there is no 4CAT upload or other backe
 Files are written below your Firefox Downloads directory:
 
 - Stories use `tidaltales-comments/<username>/<id>.json` and media beside it.
-- Instagram posts and Reels use `tidaltales-comments/instagram/<username>/<id>.*`.
+- Instagram records from versions before 2.7 used `tidaltales-comments/instagram/<username>/<id>.*`.
 - TikTok uses `tidaltales-comments/tiktok/<username>/<id>.*`.
 - The original plugin uses the same layout below `tidaltales/`.
 - Carousel media have numbered suffixes. Each item has a raw JSON metadata file.
@@ -108,7 +108,7 @@ Run the dependency-free regression suite with Node.js:
 node --test tests/*.test.cjs
 ```
 
-These tests use synthetic platform responses and browser API mocks. They cover parser formats, local download outcomes, capture deduplication, navigation, CSV and comment export, and the comment loader's control loop; they do not replace checking live logged-in Instagram and TikTok in Firefox. In particular, the comment loader's page selectors can only be verified on a live TikTok video page.
+These tests use synthetic platform responses and browser API mocks. They cover parser formats, local download outcomes, capture deduplication, navigation, CSV and comment export, and the comment loader's control loop; they do not replace checking live TikTok in Firefox. In particular, the comment loader's page selectors can only be verified on a live TikTok video page.
 
 ## Original Zeeschuimer
 
