@@ -78,13 +78,13 @@ test('capture settings default to TikTok only, merge partial updates, and surviv
     const first=harness();await first.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await first.zs.getCaptureSettings())), {
         paused:false,modules:{stories:false,posts:false,reels:false,tiktok:true,comments:true},
-        options:{openVideoOnly:true,autoLoadComments:true,directRequests:false}
+        options:{openVideoOnly:true,autoLoadComments:true,cookielessRequests:true}
     });
     await first.zs.setCaptureSettings({modules:{reels:true},options:{autoLoadComments:false}});
     const second=harness({tables:first.tables});await second.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await second.zs.getCaptureSettings())), {
         paused:false,modules:{stories:false,posts:false,reels:true,tiktok:true,comments:true},
-        options:{openVideoOnly:true,autoLoadComments:false,directRequests:false}
+        options:{openVideoOnly:true,autoLoadComments:false,cookielessRequests:true}
     });
     await assert.rejects(second.zs.setCaptureSettings({options:{unknown:true}}),/Invalid capture option setting/);
 });
@@ -185,6 +185,26 @@ test('open-video option keeps only the video in the address bar and its comments
     assert.equal(feed.tables.items.rows.length,0);
 });
 
+test('direct requests go out without cookies, only to known TikTok endpoints',async()=>{
+    // A 2.5 install saved directRequests:false; the renamed option still defaults to on.
+    const {zs,context,getMessageListener}=harness({tables:{settings:{rows:[{key:'capture-settings',
+        value:{paused:false,modules:{},options:{directRequests:false}}}]}}});await zs.ready;
+    assert.equal(zs.capture_settings.options.cookielessRequests,true);
+    const calls=[];
+    context.AbortSignal={timeout:ms=>({ms})};
+    context.fetch=async(url,init)=>{calls.push([url,init]);return {ok:true,status:200,text:async()=>'{"status_code":0}'};};
+    const send=(message,sender={id:'self',tab:{id:2}})=>getMessageListener()(message,sender);
+    const page=await send({type:'tidal-direct-get',path:'/api/comment/list/',params:{aweme_id:'700',cursor:0,count:50,'bad key':'x',obj:{}}});
+    assert.deepEqual(JSON.parse(JSON.stringify(page)),{url:'https://www.tiktok.com/api/comment/list/?aid=1988&aweme_id=700&cursor=0&count=50',status:200,text:'{"status_code":0}'});
+    assert.deepEqual([calls[0][1].credentials,calls[0][1].redirect,calls[0][1].signal.ms],['omit','error',15000]);
+    await assert.rejects(send({type:'tidal-direct-get',path:'https://evil.example/api/comment/list/'}),/Unsupported/);
+    // Only the extension's loader in a tab may ask.
+    assert.equal(send({type:'tidal-direct-get',path:'/api/comment/list/'},{id:'self'}),undefined);
+    assert.equal(calls.length,1);
+    context.fetch=async()=>({ok:false,status:403,text:async()=>'denied'});
+    assert.deepEqual([(await send({type:'tidal-direct-get',path:'/api/item/detail/'})).status,(await send({type:'tidal-direct-get',path:'/api/item/detail/'})).text],[403,'']);
+});
+
 test('loader pages are captured directly and report how many items were stored',async()=>{
     const {zs,tables,getMessageListener}=harness({tabUrl:'https://www.tiktok.com/@alice/video/700'});await zs.ready;
     zs.register_module('TikTok','tiktok.com',body=>JSON.parse(body).comments.map(cid=>({id:cid,_tt_type:'comment',aweme_id:'700'})));
@@ -207,8 +227,8 @@ test('comment loader auto-starts once per opened video when enabled',async()=>{
     await open('https://www.tiktok.com/@alice/video/700?is_from_webapp=1');
     assert.equal(injected.length,2);
     assert.match(injected[1][1].code,/"action":"start"/);
-    // Scrolling unless Direct requests is switched on.
-    assert.match(injected[1][1].code,/"direct":false/);
+    // Direct requests are on by default.
+    assert.match(injected[1][1].code,/"direct":true/);
     await zs.setCaptureSettings({options:{autoLoadComments:false}});
     await open('https://www.tiktok.com/@alice/video/701');
     assert.equal(injected.length,2);

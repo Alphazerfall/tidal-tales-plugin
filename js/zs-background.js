@@ -13,7 +13,9 @@ window.zeeschuimer = {
         modules: {stories: false, posts: false, reels: false, tiktok: true, comments: true},
         // TikTok options: capture only the video in the address bar (not feeds,
         // suggestions or preloads), and start the comment loader when one opens.
-        options: {openVideoOnly: true, autoLoadComments: true, directRequests: false}},
+        // cookielessRequests replaces 2.5's directRequests (page requests with
+        // cookies, off by default); the new key lets the new default apply.
+        options: {openVideoOnly: true, autoLoadComments: true, cookielessRequests: true}},
     autoloaded: {},
     register_module(name, domain, callback) {
         this.modules[domain] = {name, callback};
@@ -245,6 +247,27 @@ window.zeeschuimer = {
     // Pages the comment loader fetched itself are handed over directly, so
     // capture does not depend on webRequest seeing the loader's requests. Any
     // copy the listener also sees is deduplicated by parse_request.
+    // TikTok endpoints the comment loader may request directly. TikTok
+    // answers these unsigned requests when they carry no cookies, but sends an
+    // empty body when they carry the browser's TikTok cookies; sending them
+    // from here without cookies also keeps them apart from the user's account.
+    DIRECT_PATHS: ['/api/item/detail/', '/api/comment/list/', '/api/comment/list/reply/',
+        '/api/challenge/detail/', '/api/challenge/item_list/'],
+    DIRECT_TIMEOUT_MS: 15000,
+    async direct_get(message) {
+        const path = String(message && message.path || '');
+        if (!this.DIRECT_PATHS.includes(path)) throw new Error(`Unsupported TikTok request: ${path}`);
+        const url = new URL(path, 'https://www.tiktok.com');
+        url.searchParams.set('aid', '1988');
+        const params = message.params && typeof message.params === 'object' ? message.params : {};
+        for (const [key, value] of Object.entries(params)) {
+            if (/^[A-Za-z_]+$/.test(key) && ['string', 'number'].includes(typeof value)) url.searchParams.set(key, String(value));
+        }
+        const response = await fetch(url.href, {credentials: 'omit', redirect: 'error',
+            signal: AbortSignal.timeout(this.DIRECT_TIMEOUT_MS)});
+        // An error status keeps its code (for the status line) but no body.
+        return {url: url.href, status: response.status, text: response.ok ? await response.text() : ''};
+    },
     async capture_loader_page(message, tab) {
         const url = String(message && message.url || '');
         if (!tab || tab.id == null || this.platform_for_url(url) !== 'tiktok.com') return 0;
@@ -259,7 +282,7 @@ window.zeeschuimer = {
         // Every start carries the Direct requests setting, whoever starts it
         // (popup, auto-load or batch).
         if (message.action === 'start') {
-            const direct = Boolean(this.capture_settings && this.capture_settings.options.directRequests);
+            const direct = Boolean(this.capture_settings && this.capture_settings.options.cookielessRequests);
             message = Object.assign({}, message, {options: Object.assign({}, message.options, {direct})});
         }
         await browser.tabs.executeScript(tabId, {file: '/content/comment-loader.js'});
@@ -307,8 +330,11 @@ browser.webNavigation.onCommitted.addListener(details => {
 browser.webNavigation.onHistoryStateUpdated.addListener(details => zeeschuimer.autoload_comments(details),
     {url: [{hostSuffix: 'tiktok.com'}]});
 browser.runtime.onMessage.addListener((message, sender) => {
-    if (!message || message.type !== 'tidal-loader-page' || sender.id !== browser.runtime.id) return undefined;
-    return zeeschuimer.capture_loader_page(message, sender.tab);
+    // Only the extension's own loader, running in a TikTok tab.
+    if (!message || sender.id !== browser.runtime.id || !sender.tab) return undefined;
+    if (message.type === 'tidal-loader-page') return zeeschuimer.capture_loader_page(message, sender.tab);
+    if (message.type === 'tidal-direct-get') return zeeschuimer.direct_get(message);
+    return undefined;
 });
 browser.tabs.onRemoved.addListener(tabId => {
     delete zeeschuimer.tab_url_map[tabId];

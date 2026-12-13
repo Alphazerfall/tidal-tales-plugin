@@ -4,16 +4,14 @@
  *   (stored as sampling candidates by the extension).
  *
  * Two modes:
- * - API (fast): request TikTok's video detail, comment and reply endpoints
- *   page by page from inside the tab, as TikTok's own web page does. They go
- *   through the page's own XMLHttpRequest, so TikTok's script signs them as it
- *   signs the page's requests. Every page is
- *   handed straight to the extension's capture code, which reports how many
+ * - API (fast, "Direct requests"): request TikTok's video detail, comment and
+ *   reply endpoints page by page. The extension's background sends them
+ *   without cookies (see direct_get in zs-background.js); this script hands
+ *   every page back to the extension's capture code, which reports how many
  *   items it stored.
- * - Scroll (fallback): if TikTok refuses the direct requests (for example
- *   because it starts requiring signed URLs), scroll the comment list and
- *   expand reply threads so the page issues its own signed requests, which the
- *   extension's response listener captures.
+ * - Scroll (fallback, or with Direct requests off): scroll the comment list
+ *   and expand reply threads so the page issues its own signed requests,
+ *   which the extension's response listener captures.
  *
  * Injected on demand (popup button, or automatically when a video opens) via
  * tabs.executeScript. Re-injection is harmless: the loader installs once per
@@ -44,14 +42,7 @@
     const CHALLENGE_ITEMS = '/api/challenge/item_list/';
     const PAGE_SIZE = 50;
     const HASHTAG_PAGE_SIZE = 30;
-    // Query parameters that are per-request or signatures; everything else is
-    // copied from the page's own most recent comment or hashtag request.
-    const PER_REQUEST_PARAMS = new Set(['X-Bogus', 'X-Gnarly', '_signature', 'cursor', 'count', 'aweme_id', 'item_id',
-        'itemId', 'comment_id', 'challengeID', 'challengeName']);
-    const PAGE_REQUEST = /\/api\/(?:comment\/list|challenge\/item_list)\//;
     const RETRIES = 2;
-    const PAGE_REQUEST_WAIT_S = 10;
-    const PAGE_GET_TIMEOUT_MS = 15000;
     // Share of TikTok's comment count that counts as complete; the count is
     // cached by TikTok and includes comments it no longer serves.
     const COMPLETE_SHARE = 0.98;
@@ -313,13 +304,6 @@
                     }
                 } catch (_) { /* optional */ }
                 if (!status.total) update({total: env.pageCommentCount(videoId)});
-                // Direct requests copy the page's own request parameters. Right
-                // after a video opens the page has not asked for comments yet,
-                // so give it a few seconds.
-                for (let i = 0; i < PAGE_REQUEST_WAIT_S && !env.pageRequestSeen(); i++) {
-                    update({message: 'Waiting for the page to load its comments…'});
-                    await env.sleep(1000);
-                }
             }
             const first = videoId ? await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE}) : null;
             if (first) {
@@ -418,16 +402,6 @@
             return null;
         }
 
-        // The page's most recent comment or hashtag request. An observer is
-        // used because Firefox stops filling performance.getEntries() after 250
-        // resources, which TikTok reaches quickly; observers still see them.
-        let latestPageRequest = null;
-        try {
-            new window.PerformanceObserver(list => {
-                for (const entry of list.getEntries()) if (PAGE_REQUEST.test(String(entry.name))) latestPageRequest = entry.name;
-            }).observe({type: 'resource', buffered: true});
-        } catch (_) { /* direct requests then use the minimal parameters */ }
-
         // TikTok loads more when the end of a list comes into view. If the
         // list is already at its end (a load was slow or failed), scrolling
         // there again changes nothing, so step back up this round; the next
@@ -436,55 +410,6 @@
             if (!target) return;
             const atEnd = target.scrollTop + target.clientHeight >= target.scrollHeight - 5;
             target.scrollTop = atEnd ? Math.max(0, target.scrollHeight - target.clientHeight - NUDGE_PX) : target.scrollHeight;
-        }
-
-        // Reuse the parameters of the page's own request (device and session
-        // identifiers, msToken), which makes a direct request look ordinary.
-        function pageParams() {
-            const params = {aid: '1988', app_name: 'tiktok_web', device_platform: 'web_pc'};
-            try {
-                if (latestPageRequest) {
-                    for (const [key, value] of new URL(latestPageRequest).searchParams) {
-                        if (!PER_REQUEST_PARAMS.has(key)) params[key] = value;
-                    }
-                }
-            } catch (_) { /* fall back to the minimal parameters */ }
-            return params;
-        }
-
-        // TikTok's security script signs the page's own API requests (X-Bogus,
-        // X-Gnarly) by hooking its XMLHttpRequest; unsigned requests get an
-        // empty answer. So requests go through the page's XMLHttpRequest
-        // (reachable via wrappedJSObject in Firefox) and are signed the same
-        // way. ponytail: assumes the hook is on XMLHttpRequest; if TikTok moves
-        // it to fetch only, call the page's fetch here instead.
-        const PageXHR = window.wrappedJSObject && window.wrappedJSObject.XMLHttpRequest;
-        // Polled instead of event listeners: callbacks handed to the page's
-        // (wrapped) XMLHttpRequest were never called back, which left the
-        // loader hanging. The timeout keeps a lost request from blocking it.
-        async function pageGet(url) {
-            const xhr = new PageXHR();
-            xhr.open('GET', url);
-            xhr.withCredentials = true;
-            xhr.send();
-            const deadline = Date.now() + PAGE_GET_TIMEOUT_MS;
-            while (xhr.readyState !== 4) {
-                if (Date.now() > deadline) {
-                    try { xhr.abort(); } catch (_) { /* already gone */ }
-                    throw new Error('no answer within 15 s');
-                }
-                await new Promise(resolve => setTimeout(resolve, 100));
-            }
-            if (!xhr.status) throw new Error('network error');
-            return {status: xhr.status, text: String(xhr.responseText || '')};
-        }
-        // Without wrappedJSObject: content.fetch sends with the page's origin,
-        // a plain content-script fetch would carry the extension's.
-        async function plainGet(url) {
-            const init = {credentials: 'include'};
-            const response = await (typeof content !== 'undefined' && content && typeof content.fetch === 'function'
-                ? content.fetch(url, init) : fetch(url, init));
-            return {status: response.status, text: await response.text()};
         }
 
         return {
@@ -516,14 +441,10 @@
                     return info.challenge.id != null ? {id: String(info.challenge.id), total: videoCount(info)} : null;
                 } catch (_) { return null; }
             },
-            pageRequestSeen: () => Boolean(latestPageRequest),
-            async fetchPage(path, params) {
-                const url = new URL(path, window.location.origin);
-                for (const [key, value] of Object.entries(Object.assign(pageParams(), params))) url.searchParams.set(key, String(value));
-                const response = await (PageXHR ? pageGet : plainGet)(url.href);
-                // An error status keeps its code (for the status line) but no body.
-                return {url: url.href, status: response.status, text: response.status < 400 ? response.text : ''};
-            },
+            // Sent by the extension's background, without cookies: TikTok
+            // answers unsigned requests without a session but refuses unsigned
+            // ones that carry the browser's TikTok cookies.
+            fetchPage: (path, params) => browser.runtime.sendMessage({type: 'tidal-direct-get', path, params}),
             deliver: (url, text) => browser.runtime.sendMessage({type: 'tidal-loader-page', url, body: text}),
             counts: () => ({comments: all(SELECTORS.topComment).length, replies: all(SELECTORS.reply).length,
                 videos: all(SELECTORS.hashtagVideo).length}),

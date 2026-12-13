@@ -20,7 +20,6 @@ function fakeEnv({total = 50, perScroll = 20, replies = 0} = {}) {
         hashtag: () => null,
         challengeInfo: () => null,
         pageCommentCount: () => null,
-        pageRequestSeen: () => true,
         scrollPage: () => { env.rounds++; env.videos = Math.min(total, (env.videos || 0) + perScroll); },
         fetchPage: async () => null,
         delivered: [],
@@ -192,16 +191,7 @@ test('API refusal at start falls back to scrolling; refusal mid-run stops with a
     assert.match(status.message, /stopped answering/);
 });
 
-test('waits for the page to request comments before loading directly, and describes refusals', async () => {
-    const env = apiEnv({total: 10});
-    let checks = 0;
-    env.pageRequestSeen = () => ++checks > 3;
-    const loader = factory()(env);
-    loader.command({action: 'start'});
-    const status = await settle(loader);
-    assert.equal(checks, 4);
-    assert.deepEqual([status.mode, status.comments], ['api', 10]);
-
+test('refused direct requests are described in the status', async () => {
     const empty = apiEnv();
     empty.fetchPage = async path => path === '/api/item/detail/' ? null : {url: path, status: 200, text: ''};
     const second = factory()(empty);
