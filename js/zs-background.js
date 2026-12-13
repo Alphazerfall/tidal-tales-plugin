@@ -23,6 +23,8 @@ window.zeeschuimer = {
         // cookies, off by default); the new key lets the new default apply.
         options: {openVideoOnly: true, autoLoadComments: true, cookielessRequests: true}},
     autoloaded: {},
+    // IDs of restricted videos seen this session; their comments are dropped.
+    restricted_videos: new Set(),
     register_module(name, domain, callback) {
         this.modules[domain] = {name, callback};
     },
@@ -131,6 +133,12 @@ window.zeeschuimer = {
         const comment = String(item && item._tt_type || '').toLowerCase() === 'comment';
         const settings = this.capture_settings;
         if (!(comment ? settings.modules.comments : settings.modules.tiktok)) return null;
+        // Private, secret or friends-only posts, and comments on them, are
+        // never stored. The video's details arrive before its comments.
+        if (comment ? this.restricted_videos.has(String(item.aweme_id)) : tidalRestricted(item)) {
+            if (!comment) this.restricted_videos.add(String(item.id));
+            return null;
+        }
         if (!settings.options.openVideoOnly) return 'full';
         const openId = this.tiktok_video_id(pageUrl);
         if (openId) return String(comment ? item.aweme_id : item.id) === openId ? 'full' : null;

@@ -43,8 +43,11 @@ Object.assign(zeeschuimer, {
         return author && (author.uniqueId || author.unique_id) || null;
     },
 
-    // Accepts TikTok video or photo URLs, or bare IDs of videos already in the
-    // database (for example hashtag candidates), one per line.
+    // Accepts TikTok video or photo URLs, or bare video IDs, one per line. A
+    // bare ID gets its author from the database (e.g. a hashtag candidate),
+    // else the placeholder "_": TikTok's API needs only the ID, and the
+    // batch without a tab never opens the URL. A tab opening /@_/video/<id>
+    // relies on TikTok resolving it (not verified).
     async batch_load(text) {
         await this.batch_ready;
         if (this.batch && this.batch.state === 'running') throw new Error('Pause the running batch before loading a new list.');
@@ -63,7 +66,7 @@ Object.assign(zeeschuimer, {
             } else if (/^\d+$/.test(entry)) {
                 if (seen.has(entry)) continue;
                 videoId = entry;
-                author = await this.known_author(entry);
+                author = await this.known_author(entry) || '_';
             }
             if (!videoId || !author) { unknown.push(entry); continue; }
             if (seen.has(videoId)) continue;
@@ -71,7 +74,7 @@ Object.assign(zeeschuimer, {
             items.push({videoId, url: `https://www.tiktok.com/@${encodeURIComponent(author)}/${kind}/${videoId}`,
                 state: 'pending', attempts: 0});
         }
-        if (!items.length) throw new Error('No usable TikTok video URLs or known video IDs in the list.');
+        if (!items.length) throw new Error('No usable TikTok video URLs or video IDs in the list.');
         this.batch = {id: `batch-${Date.now()}`, createdAt: Date.now(), state: 'ready', message: '', tabId: null, waitUntil: null, items};
         await this.batch_save();
         return {queued: items.length, unknown};
@@ -223,6 +226,7 @@ Object.assign(zeeschuimer, {
             saved: status && status.saved || 0, total: status && status.total || null,
             message: status && status.message || ''
         });
+        if (status && status.restricted) { item.state = 'skipped'; return; }
         const refused = /stopped answering/.test(item.message) || /^Could not process/.test(item.message);
         if (!refused) {
             item.state = video ? 'done' : 'failed';
@@ -272,7 +276,7 @@ Object.assign(zeeschuimer, {
         const current = batch.items.find(item => item.state === 'running');
         const message = [batch.message, batch.saveError].filter(Boolean).join(' ');
         return {id: batch.id, state: batch.state, message, total: batch.items.length,
-            done: count('done'), failed: count('failed'), pending: count('pending') + (current ? 1 : 0),
+            done: count('done'), failed: count('failed'), skipped: count('skipped'), pending: count('pending') + (current ? 1 : 0),
             current: current ? current.videoId : null, averageMs, waitUntil: batch.waitUntil, now: Date.now()};
     },
 

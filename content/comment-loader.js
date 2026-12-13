@@ -47,6 +47,7 @@
     // cached by TikTok and includes comments it no longer serves.
     const COMPLETE_SHARE = 0.98;
     const REFUSED = 'TikTok stopped answering (rate limit or captcha). Wait a while, then start again.';
+    const RESTRICTED = 'Skipped: TikTok marks this post or its author as private or friends-only.';
 
     // Scroll rounds without new comments before the list counts as finished. A
     // captcha or rate limit also looks like a stall, so the message says so.
@@ -294,7 +295,12 @@
                     const page = await env.fetchPage(VIDEO_DETAIL, {itemId: videoId});
                     if (page && page.text) {
                         countSaved(page);
-                        update({total: commentCount(JSON.parse(page.text).itemInfo.itemStruct)});
+                        const item = JSON.parse(page.text).itemInfo.itemStruct;
+                        if (restricted(item)) {
+                            update({restricted: true});
+                            return finish('done', RESTRICTED);
+                        }
+                        update({total: commentCount(item)});
                     }
                 } catch (_) { /* optional */ }
                 if (!status.total) update({total: env.pageCommentCount(videoId)});
@@ -359,6 +365,14 @@
         if (!data || typeof data !== 'object') return 'not JSON';
         const text = data.status_msg || data.statusMsg;
         return `status code ${code}${text ? ` (${String(text).slice(0, 80)})` : ''}`;
+    }
+
+    // Posts TikTok marks as private, secret or friends-only, or whose author's
+    // account is private, are not collected (research ethics; the same rule
+    // as the Tidal Tales 2.2.7 fork). The background uses it too.
+    function restricted(item) {
+        const author = item && item.author && typeof item.author === 'object' ? item.author : {};
+        return Boolean(item) && [item.privateItem, item.secret, item.forFriend, author.privateAccount, author.secret].includes(true);
     }
 
     // A positive TikTok counter from statsV2 or stats, or null.
@@ -471,6 +485,7 @@
 
     root.tidalCommentLoaderFactory = createLoader;
     root.tidalParseCount = parseCount;
+    root.tidalRestricted = restricted;
     if (typeof document !== 'undefined' && !root.tidalCommentLoader) {
         root.tidalCommentLoader = createLoader(domEnv(document, window));
     }

@@ -318,6 +318,7 @@ function batchSummary(status) {
     const label = {ready: 'Ready', running: 'Running', paused: 'Paused', done: 'Done'}[status.state] || status.state;
     let progress = `${label} · ${number(status.done)} / ${number(status.total)} done`;
     if (status.failed) progress += ` · ${number(status.failed)} failed`;
+    if (status.skipped) progress += ` · ${number(status.skipped)} private, skipped`;
     if (status.current) progress += ` · now ${status.current}`;
     const parts = [];
     if (status.averageMs) {
@@ -326,7 +327,7 @@ function batchSummary(status) {
     }
     if (status.waitUntil && status.waitUntil > status.now) parts.push(`waiting ${formatDuration(status.waitUntil - status.now)}`);
     if (status.message) parts.push(status.message);
-    const fraction = status.total ? (status.done + status.failed) / status.total : null;
+    const fraction = status.total ? (status.done + status.failed + (status.skipped || 0)) / status.total : null;
     return {progress, detail: parts.join(' · '), fraction};
 }
 
@@ -377,7 +378,7 @@ function loadBatch() {
     return batchAction(async () => {
         const {queued, unknown} = await background().batch_load(document.getElementById('batch-input').value);
         return `${queued} video${queued === 1 ? '' : 's'} queued.` +
-            (unknown.length ? ` ${unknown.length} line${unknown.length === 1 ? '' : 's'} skipped (not a TikTok video URL, or an ID without a known author).` : '');
+            (unknown.length ? ` ${unknown.length} line${unknown.length === 1 ? '' : 's'} skipped (not a TikTok video URL or ID).` : '');
     });
 }
 

@@ -44,7 +44,7 @@ function harness(options={}) {
             webRequest:{onBeforeRequest:{addListener(callback){beforeRequestListener=callback;}},filterResponseData(){return filter={write(){},disconnect(){this.disconnected=true;}};}},
             webNavigation:{onCommitted:{addListener(){}},onHistoryStateUpdated:{addListener(){}}}}};
     context.window=context; vm.createContext(context);
-    for(const file of ['js/exports.js','js/zs-background.js','js/batch.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
+    for(const file of ['js/exports.js','js/zs-background.js','content/comment-loader.js','js/batch.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
     return {zs:context.zeeschuimer,tables,downloads,injected,texts,context,getFilter:()=>filter,
         getBeforeRequestListener:()=>beforeRequestListener,getMessageListener:()=>messageListener};
 }
@@ -272,15 +272,16 @@ async function batchHarness(results, options={}) {
     return {...h,opened};
 }
 
-test('batch list accepts URLs and known IDs, skips duplicates and unknown lines',async()=>{
+test('batch list accepts URLs and IDs, skips duplicates and unusable lines',async()=>{
     const {zs,tables}=await batchHarness({});
     tables.items.rows.push({id:1,item_id:'555',source_platform:'tiktok.com',data:{author:{uniqueId:'carol'}}});
     const result=await zs.batch_load(['https://www.tiktok.com/@alice/video/111?lang=de','https://www.tiktok.com/@bob/photo/222',
         '111','555','999','not a url',''].join('\n'));
     // '111' as a second line is a duplicate of the first URL, not an unknown line.
-    assert.deepEqual(JSON.parse(JSON.stringify(result)),{queued:3,unknown:['999','not a url']});
+    assert.deepEqual(JSON.parse(JSON.stringify(result)),{queued:4,unknown:['not a url']});
+    // An ID without a known author gets the placeholder author "_".
     assert.deepEqual(JSON.parse(JSON.stringify(zs.batch.items.map(item=>item.url))),['https://www.tiktok.com/@alice/video/111',
-        'https://www.tiktok.com/@bob/photo/222','https://www.tiktok.com/@carol/video/555']);
+        'https://www.tiktok.com/@bob/photo/222','https://www.tiktok.com/@carol/video/555','https://www.tiktok.com/@_/video/999']);
     await assert.rejects(zs.batch_load('nothing useful'),/No usable/);
 });
 
@@ -351,7 +352,7 @@ test('a failed automatic save is reported in the batch status',async()=>{
 });
 test('with direct requests on, a batch video is loaded in the background without a tab',async()=>{
     const {zs,tables,context,injected}=harness();await zs.ready;await zs.batch_ready;
-    for(const file of ['content/comment-loader.js','modules/tiktok.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
+    vm.runInContext(fs.readFileSync('modules/tiktok.js','utf8'),context);
     zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];
     zs.batch_open=async()=>{throw new Error('no tab expected');};
     context.AbortSignal={timeout:()=>null};
@@ -369,11 +370,28 @@ test('with direct requests on, a batch video is loaded in the background without
 });
 test('a refused batch request in the background is retried, not scrolled',async()=>{
     const {zs,context}=harness();await zs.ready;await zs.batch_ready;
-    vm.runInContext(fs.readFileSync('content/comment-loader.js','utf8'),context);
     zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];zs.BATCH_RATE_LIMIT_WAIT_MS=0;
     context.AbortSignal={timeout:()=>null};
     context.fetch=async()=>({ok:true,status:200,text:async()=>''});
     await zs.batch_load('https://www.tiktok.com/@a/video/111');
     await zs.batch_start();await zs.batch_run;
     assert.deepEqual([zs.batch.items[0].state,zs.batch.items[0].attempts,zs.batch.state],['failed',3,'paused']);
+});
+test('private videos and their comments are not stored; the batch skips them',async()=>{
+    const {zs,tables,context}=harness();await zs.ready;await zs.batch_ready;
+    vm.runInContext(fs.readFileSync('modules/tiktok.js','utf8'),context);
+    zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];
+    context.AbortSignal={timeout:()=>null};
+    const requested=[];
+    const pages={'/api/item/detail/':{statusCode:0,itemInfo:{itemStruct:{id:'999',author:{uniqueId:'p',privateAccount:true}}}},
+        '/api/comment/list/':{status_code:0,comments:[{cid:'1',aweme_id:'999',text:'x'}],has_more:0,cursor:1,total:1}};
+    context.fetch=async url=>{const path=new URL(url).pathname;requested.push(path);return {ok:true,status:200,text:async()=>JSON.stringify(pages[path])};};
+    await zs.batch_load('999');
+    await zs.batch_start();await zs.batch_run;
+    assert.deepEqual([zs.batch.items[0].state,zs.batch_status().skipped],['skipped',1]);
+    assert.deepEqual(requested,['/api/item/detail/']);
+    // Passive capture: a comment arriving after its private video is dropped too.
+    await zs.parse_request(JSON.stringify(pages['/api/comment/list/']),'https://www.tiktok.com/@_/video/999',
+        'https://www.tiktok.com/api/comment/list/?aweme_id=999',-1);
+    assert.equal(tables.items.rows.length,0);
 });
