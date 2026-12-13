@@ -5,7 +5,7 @@
 
 <p align="center"><img alt="A screenshot of Tidal Tales Plugin Pop Up" width="50%" src="images/example_screenshot.png"></p>
 
-The Tidal Tales Plugin is a modified version of the original [Zeeschuimer project](https://github.com/digitalmethodsinitiative/zeeschuimer) designed to capture Instagram Stories, posts, Reels and TikTok videos. This variant (Tidal Tales Comments) captures TikTok videos and comments only; since 2.7 it has no Instagram permission or parser. The project is based on the research and work done by Stijn Peeters for the [Digital Methods Initiative](https://digitalmethods.net).
+The Tidal Tales Plugin is a modified version of the original [Zeeschuimer project](https://github.com/digitalmethodsinitiative/zeeschuimer) designed to capture Instagram Stories, posts, Reels and TikTok videos. This variant (Tidal Tales Comments) captures TikTok videos and comments only; since 2.7 it has no Instagram permission, and since 2.8 no Instagram code. The project is based on the research and work done by Stijn Peeters for the [Digital Methods Initiative](https://digitalmethods.net).
 
 ## About this variant
 
@@ -21,14 +21,14 @@ This variant has no signed release. Load it as a temporary add-on (see [Developm
 2. In Firefox, open `about:addons`, click the gear icon, and choose **Install Add-on From File…**.
 3. Select the downloaded `.xpi` file and confirm the installation and requested permissions. Installing a newer release with the same extension ID updates the existing installation; you do not need to remove it first.
 
-Once the plugin is installed, browse TikTok videos. The media files and metadata are downloaded while browsing and stored in your downloads location. Under *Your collection → Other formats*, *Videos (CSV)* saves a CSV file with all video metadata in your download location. The CSV file includes file paths relative to your Downloads directory, download outcomes, platform, and content type. Only completed or previously verified downloads appear as saved media paths. Older records are marked as unverified.
+Once the plugin is installed, browse TikTok videos. The media files and metadata are downloaded while browsing and stored in your downloads location. Under *Your collection → Other formats*, *Videos (CSV)* saves a CSV file with all video metadata in your download location. The CSV file includes file paths relative to your Downloads directory, download outcomes, platform, and content type. Only completed or previously verified downloads appear as saved media paths. Since 2.8 the CSV reads TikTok fields only and no longer has the `Expiration` and `Legacy Expected … Path` columns; Instagram records from earlier versions are exported as `Unknown` rows with their raw JSON.
 
 
 ### Capture controls
 
 The popup has two switches, TikTok **Videos** (and photo posts) and **Comments**, both on by default; the options below sit under **Settings**, and **Batch collection** and the less common export formats are collapsed. Your choices are saved across extension reloads and browser restarts. **Pause all** stops new capture without changing those choices; **Resume capture** restores them. Queued downloads continue after pausing or disabling a module. Reload a social-media page after resuming if its content was already loaded while capture was off.
 
-Each switch shows its collected record count, including records captured before it was turned off. The collection summary distinguishes completed downloads, pending records, and records needing attention. **Videos (CSV)** exports every video in the collection (and Instagram records from earlier versions), including those from disabled modules. Comments are exported separately (see below). **Manage collection → Clear metadata** removes database records after confirmation, while preserving downloaded files and capture preferences.
+Each switch shows its collected record count, including records captured before it was turned off. The collection summary distinguishes completed downloads, pending records, and records needing attention. **Videos (CSV)** exports every video in the collection, including those from disabled modules. Comments are exported separately (see below). **Manage collection → Clear metadata** removes database records after confirmation, while preserving downloaded files and capture preferences.
 
 ### TikTok comments
 
@@ -94,7 +94,7 @@ Capture follows data delivered during browsing, including items a platform loads
 
 TikTok media downloads include `Referer: https://www.tiktok.com/`, which its CDN may require even for a valid signed video URL. Media responses identified as HTML or other error documents are reported as failures rather than completed videos. If a download fails, revisit the post to collect a fresh URL and retry.
 
-The existing local database is retained. Captures are deduplicated within a navigation and platform; revisiting an item may create a new observation while reusing its media file. Raw JSON files refresh when the item is captured again. The Instagram collector labels each item as a Story, post, or Reel.
+The existing local database is retained. Captures are deduplicated within a navigation and platform; revisiting an item may create a new observation while reusing its media file. Raw JSON files refresh when the item is captured again.
 
 ## Development
 
