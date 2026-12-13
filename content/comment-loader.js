@@ -6,9 +6,8 @@
  * Two modes:
  * - API (fast, "Direct requests"): request TikTok's video detail, comment and
  *   reply endpoints page by page. The extension's background sends them
- *   without cookies (see direct_get in zs-background.js); this script hands
- *   every page back to the extension's capture code, which reports how many
- *   items it stored.
+ *   without cookies, stores what each page contains and reports how many
+ *   items it stored (see direct_get in zs-background.js).
  * - Scroll (fallback, or with Direct requests off): scroll the comment list
  *   and expand reply threads so the page issues its own signed requests,
  *   which the extension's response listener captures.
@@ -70,15 +69,9 @@
             update({state, message, endedAt: env.now()});
         }
 
-        // Hand a fetched page to the extension; a failure is reported in the
-        // status but does not stop loading.
-        async function deliver(page) {
-            try {
-                const stored = await env.deliver(page.url, page.text);
-                update({saved: status.saved + (Number(stored) || 0)});
-            } catch (error) {
-                update({lastError: `Saving failed: ${error && error.message || error}`});
-            }
+        // The background stored the page's items when it fetched it.
+        function countSaved(page) {
+            update({saved: status.saved + (Number(page.stored) || 0)});
         }
 
         // An empty body, invalid JSON or a non-zero status_code is TikTok's
@@ -97,7 +90,7 @@
                 try { data = page && page.text ? JSON.parse(page.text) : null; } catch (_) { /* refusal */ }
                 const code = data && typeof data === 'object' ? (data.status_code != null ? data.status_code : data.statusCode) : 1;
                 if (data && typeof data === 'object' && (code == null || Number(code) === 0)) {
-                    await deliver(page);
+                    countSaved(page);
                     return data;
                 }
                 why = refusal(page, data, code);
@@ -299,7 +292,7 @@
                 try {
                     const page = await env.fetchPage(VIDEO_DETAIL, {itemId: videoId});
                     if (page && page.text) {
-                        await deliver(page);
+                        countSaved(page);
                         update({total: commentCount(JSON.parse(page.text).itemInfo.itemStruct)});
                     }
                 } catch (_) { /* optional */ }
@@ -445,7 +438,6 @@
             // answers unsigned requests without a session but refuses unsigned
             // ones that carry the browser's TikTok cookies.
             fetchPage: (path, params) => browser.runtime.sendMessage({type: 'tidal-direct-get', path, params}),
-            deliver: (url, text) => browser.runtime.sendMessage({type: 'tidal-loader-page', url, body: text}),
             counts: () => ({comments: all(SELECTORS.topComment).length, replies: all(SELECTORS.reply).length,
                 videos: all(SELECTORS.hashtagVideo).length}),
             openComments() {

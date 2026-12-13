@@ -22,8 +22,6 @@ function fakeEnv({total = 50, perScroll = 20, replies = 0} = {}) {
         pageCommentCount: () => null,
         scrollPage: () => { env.rounds++; env.videos = Math.min(total, (env.videos || 0) + perScroll); },
         fetchPage: async () => null,
-        delivered: [],
-        deliver: async (url, text) => { env.delivered.push(url); return (JSON.parse(text).comments || []).length; },
         clock: 0,
         now: () => (env.clock += 1000),
         apiDelay: () => 0,
@@ -48,7 +46,8 @@ function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, 
     env.videoId = () => '700';
     env.requests = [];
     let walks = 0;
-    const page = (path, data) => ({url: path, text: JSON.stringify(data)});
+    // The background reports how many items it stored from each page.
+    const page = (path, data) => ({url: path, text: JSON.stringify(data), stored: (data.comments || []).length});
     env.fetchPage = async (path, params) => {
         if (path === '/api/item/detail/') {
             return page(path, {statusCode: 0, itemInfo: {itemStruct: {id: '700', stats: {commentCount: count}}}});
@@ -136,8 +135,6 @@ test('API mode pages through comments and replies until has_more ends', async ()
     assert.deepEqual(top.map(([, params]) => params.cursor), [0, 50, 100]);
     assert.equal(env.rounds, 0);
     // Every page, including the video detail, is handed to the extension.
-    assert.equal(env.delivered[0], '/api/item/detail/');
-    assert.equal(env.delivered.length, env.requests.length + 1);
     assert.deepEqual([status.saved, status.total, status.requests, status.retries], [120 + 40 * 60, 120 + 40 * 60, env.requests.length + 1, 0]);
     assert.ok(status.endedAt > status.startedAt);
 });
@@ -242,7 +239,7 @@ function hashtagEnv({total = 70, embedded = true, refuse = false} = {}) {
                 return {statusCode: 0, itemList: Array.from({length: n}, (_, i) => ({id: String(cursor + i)})),
                     cursor: cursor + n, hasMore: cursor + n < total};
             })();
-        return {url: path, text: JSON.stringify(body)};
+        return {url: path, text: JSON.stringify(body), stored: (body.itemList || []).length};
     };
     return env;
 }
@@ -255,7 +252,7 @@ test('hashtag job pages through the video list and reports the TikTok total', as
     assert.deepEqual([status.mode, status.videos, status.total, status.message],
         ['api', 70, 123456, 'TikTok lists no more videos for #bundestag.']);
     assert.deepEqual(env.requests.map(([, params]) => [params.challengeID, params.cursor]), [['42', 0], ['42', 30], ['42', 60]]);
-    assert.equal(env.delivered.length, 3);
+    assert.equal(status.saved, 70);
 });
 
 test('hashtag job looks up the challenge ID, honours the limit, and falls back to scrolling', async () => {

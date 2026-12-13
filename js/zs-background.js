@@ -235,9 +235,6 @@ window.zeeschuimer = {
         }
         return stored;
     },
-    // Pages the comment loader fetched itself are handed over directly, so
-    // capture does not depend on webRequest seeing the loader's requests. Any
-    // copy the listener also sees is deduplicated by parse_request.
     // TikTok endpoints the comment loader may request directly. TikTok
     // answers these unsigned requests when they carry no cookies, but sends an
     // empty body when they carry the browser's TikTok cookies; sending them
@@ -245,7 +242,9 @@ window.zeeschuimer = {
     DIRECT_PATHS: ['/api/item/detail/', '/api/comment/list/', '/api/comment/list/reply/',
         '/api/challenge/detail/', '/api/challenge/item_list/'],
     DIRECT_TIMEOUT_MS: 15000,
-    async direct_get(message) {
+    // The page is stored here, as if the tab had loaded it: the response
+    // listener ignores requests without a tab, so it never sees this one.
+    async direct_get(message, tab) {
         const path = String(message && message.path || '');
         if (!this.DIRECT_PATHS.includes(path)) throw new Error(`Unsupported TikTok request: ${path}`);
         const url = new URL(path, 'https://www.tiktok.com');
@@ -257,15 +256,9 @@ window.zeeschuimer = {
         const response = await fetch(url.href, {credentials: 'omit', redirect: 'error',
             signal: AbortSignal.timeout(this.DIRECT_TIMEOUT_MS)});
         // An error status keeps its code (for the status line) but no body.
-        return {url: url.href, status: response.status, text: response.ok ? await response.text() : ''};
-    },
-    async capture_loader_page(message, tab) {
-        const url = String(message && message.url || '');
-        if (!tab || tab.id == null || this.platform_for_url(url) !== 'tiktok.com') return 0;
-        if (typeof message.body !== 'string' || message.body.length > 32 * 1024 * 1024) return 0;
-        await this.ready;
-        if (!this.platform_enabled('tiktok.com')) return 0;
-        return this.enqueue(() => this.parse_request(message.body, tab.url, url, tab.id));
+        const text = response.ok ? await response.text() : '';
+        const stored = text ? await this.enqueue(() => this.parse_request(text, tab.url, url.href, tab.id)) : 0;
+        return {url: url.href, status: response.status, text, stored};
     },
     // The loader runs inside the TikTok tab; injecting it again is a no-op
     // that only returns its status.
@@ -323,8 +316,7 @@ browser.webNavigation.onHistoryStateUpdated.addListener(details => zeeschuimer.a
 browser.runtime.onMessage.addListener((message, sender) => {
     // Only the extension's own loader, running in a TikTok tab.
     if (!message || sender.id !== browser.runtime.id || !sender.tab) return undefined;
-    if (message.type === 'tidal-loader-page') return zeeschuimer.capture_loader_page(message, sender.tab);
-    if (message.type === 'tidal-direct-get') return zeeschuimer.direct_get(message);
+    if (message.type === 'tidal-direct-get') return zeeschuimer.direct_get(message, sender.tab);
     return undefined;
 });
 browser.tabs.onRemoved.addListener(tabId => {

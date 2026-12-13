@@ -187,7 +187,7 @@ test('direct requests go out without cookies, only to known TikTok endpoints',as
     context.fetch=async(url,init)=>{calls.push([url,init]);return {ok:true,status:200,text:async()=>'{"status_code":0}'};};
     const send=(message,sender={id:'self',tab:{id:2}})=>getMessageListener()(message,sender);
     const page=await send({type:'tidal-direct-get',path:'/api/comment/list/',params:{aweme_id:'700',cursor:0,count:50,'bad key':'x',obj:{}}});
-    assert.deepEqual(JSON.parse(JSON.stringify(page)),{url:'https://www.tiktok.com/api/comment/list/?aid=1988&aweme_id=700&cursor=0&count=50',status:200,text:'{"status_code":0}'});
+    assert.deepEqual(JSON.parse(JSON.stringify(page)),{url:'https://www.tiktok.com/api/comment/list/?aid=1988&aweme_id=700&cursor=0&count=50',status:200,text:'{"status_code":0}',stored:0});
     assert.deepEqual([calls[0][1].credentials,calls[0][1].redirect,calls[0][1].signal.ms],['omit','error',15000]);
     await assert.rejects(send({type:'tidal-direct-get',path:'https://evil.example/api/comment/list/'}),/Unsupported/);
     // Only the extension's loader in a tab may ask.
@@ -197,18 +197,19 @@ test('direct requests go out without cookies, only to known TikTok endpoints',as
     assert.deepEqual([(await send({type:'tidal-direct-get',path:'/api/item/detail/'})).status,(await send({type:'tidal-direct-get',path:'/api/item/detail/'})).text],[403,'']);
 });
 
-test('loader pages are captured directly and report how many items were stored',async()=>{
-    const {zs,tables,getMessageListener}=harness({tabUrl:'https://www.tiktok.com/@alice/video/700'});await zs.ready;
+test('directly fetched pages are stored and report how many items were stored',async()=>{
+    const {zs,tables,context,getMessageListener}=harness({tabUrl:'https://www.tiktok.com/@alice/video/700'});await zs.ready;
     zs.register_module('TikTok','tiktok.com',body=>JSON.parse(body).comments.map(cid=>({id:cid,_tt_type:'comment',aweme_id:'700'})));
+    context.AbortSignal={timeout:()=>null};
+    context.fetch=async()=>({ok:true,status:200,text:async()=>JSON.stringify({comments:['1','2']})});
     const tab={id:2,url:'https://www.tiktok.com/@alice/video/700'};
     const send=(message,sender={id:'self',tab})=>getMessageListener()(message,sender);
-    const body=JSON.stringify({comments:['1','2']});
-    assert.equal(await send({type:'tidal-loader-page',url:'https://www.tiktok.com/api/comment/list/?aweme_id=700',body}),2);
+    const get={type:'tidal-direct-get',path:'/api/comment/list/',params:{aweme_id:'700'}};
+    assert.equal((await send(get)).stored,2);
     // Already stored items still count as stored; nothing is duplicated.
-    assert.equal(await send({type:'tidal-loader-page',url:'https://www.tiktok.com/api/comment/list/?aweme_id=700',body}),2);
+    assert.equal((await send(get)).stored,2);
     assert.equal(tables.items.rows.length,2);
-    assert.equal(await send({type:'tidal-loader-page',url:'https://example.com/api/comment/list/',body}),0);
-    assert.equal(send({type:'tidal-loader-page',url:'https://www.tiktok.com/api/comment/list/',body},{id:'other',tab}),undefined);
+    assert.equal(send(get,{id:'other',tab}),undefined);
 });
 
 test('comment loader auto-starts once per opened video when enabled',async()=>{
