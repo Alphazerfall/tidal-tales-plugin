@@ -26,7 +26,6 @@
   "background": {
     "scripts": [
       "inc/dexie.js",
-      "inc/he.js",
       "js/local-storage.js",
       "js/zs-background.js",
       "js/batch.js",
