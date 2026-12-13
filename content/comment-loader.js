@@ -358,12 +358,14 @@
         return `status code ${code}${text ? ` (${String(text).slice(0, 80)})` : ''}`;
     }
 
-    // TikTok's comment count for a video item (stats or statsV2), or null.
-    function commentCount(item) {
-        const stats = item && (item.statsV2 || item.stats) || {};
-        const count = Number(stats.commentCount);
+    // A positive TikTok counter from statsV2 or stats, or null.
+    function statCount(holder, key) {
+        const stats = holder && (holder.statsV2 || holder.stats) || {};
+        const count = Number(stats[key]);
         return Number.isFinite(count) && count > 0 ? count : null;
     }
+    const commentCount = item => statCount(item, 'commentCount');
+    const videoCount = challengeInfo => statCount(challengeInfo, 'videoCount');
 
     // Reads "1308", "1,308", "14.1K", "1,2 Tsd." or "2 Mio." as a number.
     function parseCount(text) {
@@ -376,12 +378,6 @@
         else number = number.replace(/[.,]/g, '');
         const value = Number(number) * (unit.startsWith('k') || unit.startsWith('t') ? 1000 : unit.startsWith('m') ? 1e6 : 1);
         return Number.isFinite(value) && value > 0 ? Math.round(value) : null;
-    }
-
-    function videoCount(challengeInfo) {
-        const stats = challengeInfo.statsV2 || challengeInfo.stats || {};
-        const count = Number(stats.videoCount);
-        return Number.isFinite(count) && count > 0 ? count : null;
     }
 
     function domEnv(document, window) {

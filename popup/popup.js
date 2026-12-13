@@ -367,8 +367,7 @@ async function saveCaptureSettings(patch) {
     savingSettings = true;
     renderCaptureSettings(captureSettings);
     try {
-        const background = browser.extension.getBackgroundPage();
-        captureSettings = await background.zeeschuimer.setCaptureSettings(patch);
+        captureSettings = await background().setCaptureSettings(patch);
         setMessage('');
     } catch (error) {
         setMessage(error.message || 'Could not save capture settings. Please try again.', true);
@@ -380,10 +379,7 @@ async function saveCaptureSettings(patch) {
 
 async function updateStats() {
     try {
-        const background = browser.extension.getBackgroundPage();
-        const [items, settings] = await Promise.all([
-            getItems(), background.zeeschuimer.getCaptureSettings()
-        ]);
+        const [items, settings] = await Promise.all([getItems(), background().getCaptureSettings()]);
         // A polling response must not overwrite a toggle currently being saved.
         if (!savingSettings) renderCaptureSettings(settings);
         const {counts, downloads, total} = summarizeItems(items);
@@ -415,12 +411,9 @@ async function clearDatabase() {
     const button = document.getElementById('clear-data');
     button.disabled = true;
     try {
-        const background = browser.extension.getBackgroundPage();
-        if (background.zeeschuimer && typeof background.zeeschuimer.enqueue === 'function') {
-            await background.zeeschuimer.enqueue(() => background.db.items.clear());
-        } else {
-            await background.db.items.clear();
-        }
+        // Queued behind capture work, so no response is half-stored.
+        const page = browser.extension.getBackgroundPage();
+        await page.zeeschuimer.enqueue(() => page.db.items.clear());
         await refreshStats();
         setMessage('Collected metadata cleared. Downloaded files were not removed.');
     } catch (error) {
@@ -515,7 +508,7 @@ let loaderStatus = null;
 // The loader runs inside the TikTok tab, so it keeps going after the popup
 // closes; the background page injects it (a no-op if present) and relays.
 function loaderCommand(message) {
-    return browser.extension.getBackgroundPage().zeeschuimer.loader_command(loaderTab.id, message);
+    return background().loader_command(loaderTab.id, message);
 }
 
 function formatDuration(ms) {
