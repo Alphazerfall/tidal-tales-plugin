@@ -9,7 +9,8 @@ window.zeeschuimer = {
     modules: {}, session: null, tab_url_map: {}, queue: Promise.resolve(), download_jobs: new Map(),
     capture_settings: null, capture_revision: 0, settings_queue: Promise.resolve(),
     capture_defaults: {paused: false,
-        // Instagram is opt-in in this TikTok-focused variant.
+        // Instagram is not captured in this TikTok-only variant (no host
+        // permission or parser); the switches stay for stored settings.
         modules: {stories: false, posts: false, reels: false, tiktok: true, comments: true},
         // TikTok options: capture only the video in the address bar (not feeds,
         // suggestions or preloads), and start the comment loader when one opens.
@@ -317,7 +318,7 @@ window.zeeschuimer = {
 zeeschuimer.ready = zeeschuimer.init();
 zeeschuimer.ready.catch(error => console.error('Tidal Tales database initialization failed:', error));
 browser.webRequest.onBeforeRequest.addListener(details => zeeschuimer.listener(details), {
-    urls: ['https://*.instagram.com/*', 'https://*.tiktok.com/*'],
+    urls: ['https://*.tiktok.com/*'],
     types: ['main_frame', 'xmlhttprequest']
 }, ['blocking']);
 browser.webNavigation.onCommitted.addListener(details => {
@@ -325,7 +326,7 @@ browser.webNavigation.onCommitted.addListener(details => {
     // A full load (including a reload) is a fresh page without a loader.
     if (details.frameId === 0) delete zeeschuimer.autoloaded[details.tabId];
     zeeschuimer.autoload_comments(details);
-}, {url: [{hostSuffix: 'instagram.com'}, {hostSuffix: 'tiktok.com'}]});
+}, {url: [{hostSuffix: 'tiktok.com'}]});
 // TikTok switches videos without reloading the page.
 browser.webNavigation.onHistoryStateUpdated.addListener(details => zeeschuimer.autoload_comments(details),
     {url: [{hostSuffix: 'tiktok.com'}]});

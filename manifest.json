@@ -2,7 +2,7 @@
   "description": "Tidal Tales variant that also collects TikTok comments. Installs alongside the original Tidal Tales Plugin and saves to its own folder.",
   "manifest_version": 2,
   "name": "Tidal Tales Comments",
-  "version": "2.6.0",
+  "version": "2.7.0",
   "homepage_url": "https://tidaltal.es",
   "icons": {
     "48": "images/logo-comments-48.png",
@@ -17,7 +17,6 @@
     "webRequest",
     "webRequestBlocking",
     "webNavigation",
-    "https://*.instagram.com/*",
     "https://*.tiktok.com/*",
     "downloads",
     "tabs",
@@ -31,8 +30,6 @@
       "js/local-storage.js",
       "js/zs-background.js",
       "js/batch.js",
-      "modules/ig_stories.js",
-      "modules/instagram.js",
       "modules/tiktok.js"
     ]
   },
