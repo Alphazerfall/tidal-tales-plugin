@@ -35,19 +35,20 @@ function harness(options={}) {
     class Dexie { constructor() { for(const name of ['items','nav','settings']) this[name]=tables[name]=table(name); }
         version(){return {stores(){}};} async transaction(...args){ return args.at(-1)(); } }
     let filter, beforeRequestListener, messageListener;
-    const downloads=[], injected=[], texts={};
+    const downloads=[], injected=[], texts={}, badge={};
     const context={Dexie, console, navigator:{userAgent:'test'}, TextDecoder, URL,
         tidalStorage:{async save(row){downloads.push(row);return {download_status:'complete',local_files:[]};},
             async saveText(filename,text){texts[filename]=text;return {status:options.saveTextStatus||'complete'};}},
         browser:{tabs:{get:async()=>({url:options.tabUrl||'https://www.tiktok.com/'}),onRemoved:{addListener(){}},
                 onUpdated:{addListener(){},removeListener(){}},
                 executeScript:async(tabId,details)=>{injected.push([tabId,details]);return [{state:'running'}];}},
+            browserAction:{setBadgeText({text}){badge.text=text;},setBadgeBackgroundColor({color}){badge.color=color;}},
             runtime:{id:'self',onMessage:{addListener(callback){messageListener=callback;}}},
             webRequest:{onBeforeRequest:{addListener(callback){beforeRequestListener=callback;}},filterResponseData(){return filter={write(){},disconnect(){this.disconnected=true;}};}},
             webNavigation:{onCommitted:{addListener(){}},onHistoryStateUpdated:{addListener(){}}}}};
     context.window=context; vm.createContext(context);
     for(const file of ['js/exports.js','js/zs-background.js','content/comment-loader.js','js/batch.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
-    return {zs:context.zeeschuimer,tables,downloads,injected,texts,context,getFilter:()=>filter,
+    return {zs:context.zeeschuimer,tables,downloads,injected,texts,badge,context,getFilter:()=>filter,
         getBeforeRequestListener:()=>beforeRequestListener,getMessageListener:()=>messageListener};
 }
 test('navigation index increments and ignores subframes',async()=>{
@@ -400,4 +401,14 @@ test('private videos and their comments are not stored; the batch skips them',as
     await zs.parse_request(JSON.stringify(pages['/api/comment/list/']),'https://www.tiktok.com/@_/video/999',
         'https://www.tiktok.com/api/comment/list/?aweme_id=999',-1);
     assert.equal(tables.items.rows.length,0);
+});
+test('the toolbar badge shows batch progress, red when paused',async()=>{
+    const {zs,badge}=await batchHarness({222:{message:'TikTok stopped answering (rate limit or captcha).'}});
+    await zs.batch_load('https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222');
+    assert.equal(badge.text,'');
+    await zs.batch_start();await zs.batch_run;
+    // 222 is refused three times, counts as failed, and the batch pauses.
+    assert.deepEqual([badge.text,badge.color],['2/2','#c62828']);
+    zs.batch.items[1].state='done';zs.batch.state='done';await zs.batch_save();
+    assert.equal(badge.text,'✓');
 });

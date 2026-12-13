@@ -2,7 +2,7 @@
   "description": "Tidal Tales variant that also collects TikTok comments. Installs alongside the original Tidal Tales Plugin and saves to its own folder.",
   "manifest_version": 2,
   "name": "Tidal Tales Comments",
-  "version": "2.9.1",
+  "version": "2.9.2",
   "homepage_url": "https://tidaltal.es",
   "icons": {
     "48": "images/logo-comments-48.png",

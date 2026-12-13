@@ -33,8 +33,20 @@ Object.assign(zeeschuimer, {
         await this.batch_save();
     },
 
+    // Every batch state change is saved, so the toolbar badge follows here.
     batch_save() {
+        this.batch_badge();
         return db.settings.put({key: 'batch', value: this.batch});
+    },
+
+    // Progress on the toolbar icon: "12/50" while running (orange) or paused
+    // (red), "✓" when done, nothing for a batch that has not started.
+    batch_badge() {
+        const status = this.batch_status();
+        const shown = status && ['running', 'paused', 'done'].includes(status.state);
+        const text = !shown ? '' : status.state === 'done' ? '✓' : `${status.done + status.failed + status.skipped}/${status.total}`;
+        browser.browserAction.setBadgeText({text});
+        browser.browserAction.setBadgeBackgroundColor({color: {running: '#c65f1c', paused: '#c62828', done: '#28645d'}[status && status.state] || '#c65f1c'});
     },
 
     async known_author(videoId) {
