@@ -44,11 +44,16 @@ button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible
 progress { display: block; width: 100%; height: 4px; accent-color: var(--accent); }
 
 /* Dashboard: a new search, the jobs, then the selected job's results. */
-#search-form { flex-wrap: wrap; }
-#search-form h2 { margin: 0 6px 0 0; }
+/* The two ways to start a job, side by side on wide screens. */
+.new-jobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; align-items: start; }
+.new-jobs h2 { margin: 0 6px 0 0; }
+#search-form, #links-form .row { flex-wrap: wrap; }
 #search-tag { flex: 1; min-width: 180px; }
-#search-max { width: 72px; }
+#search-max, #limit-comments, #limit-replies { width: 72px; }
 .search .sub { margin: 8px 0 0; }
+#links { display: block; width: 100%; box-sizing: border-box; margin: 10px 0; font: inherit; font-size: 13px; padding: 6px 8px;
+    border: 1px solid #c9d1d6; border-radius: 6px; resize: vertical; }
+#links-form #run-name { flex: 1; min-width: 160px; width: auto; }
 .section-title { font-size: 15px; margin: 22px 0 10px; }
 .jobs { list-style: none; padding: 4px 0; }
 .job { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 12px; padding: 8px 14px; border-left: 3px solid transparent; }

@@ -54,7 +54,7 @@ function harness(options={}) {
     const context={Dexie, console, navigator:{userAgent:'test'}, TextDecoder, URL,
         tidalStorage:{async save(row){downloads.push(row);return {download_status:'complete',local_files:[]};},
             async saveText(filename,text){texts[filename]=text;return {status:options.saveTextStatus||'complete'};}},
-        browser:{tabs:{get:async()=>({url:(typeof options.tabUrl==='function'?options.tabUrl():options.tabUrl)||'https://www.tiktok.com/'}),onRemoved:{addListener(){}},
+        browser:{windows:{create:async details=>{opened.push(details.url);return {tabs:[{id:8}]};}},tabs:{get:async()=>({url:(typeof options.tabUrl==='function'?options.tabUrl():options.tabUrl)||'https://www.tiktok.com/'}),onRemoved:{addListener(){}},
                 create:async details=>{opened.push(details.url);return {id:7};},
                 onUpdated:{addListener(){},removeListener(){}},
                 executeScript:async(tabId,details)=>{injected.push([tabId,details]);return [{state:'running'}];}},
@@ -387,7 +387,7 @@ test('batch saves each video\'s comments and the report to Downloads',async()=>{
     const folder=`tidaltales-comments/runs/${zs.batch.name}`;
     assert.match(zs.batch.name,/^run-\d{8}-\d{4}$/);
     // 222 has no comments, so it gets no per-video file; no candidates, so no candidates.jsonl.
-    assert.deepEqual(Object.keys(texts).sort(),['comments.jsonl','comments/111.jsonl','report.json','run.json','sample.txt'].map(name=>`${folder}/${name}`));
+    assert.deepEqual(Object.keys(texts).sort(),['comments.jsonl','comments/111.jsonl','comments_apify.json','report.json','run.json','sample.txt'].map(name=>`${folder}/${name}`));
     const line=JSON.parse(texts[`${folder}/comments/111.jsonl`]);
     assert.deepEqual([line.post_id,line.comment_id,line.text,line.run_id],['111','7','hallo',`tidaltales-comments-${zs.batch.name}`]);
     assert.equal(texts[`${folder}/comments.jsonl`],texts[`${folder}/comments/111.jsonl`]);
@@ -395,6 +395,20 @@ test('batch saves each video\'s comments and the report to Downloads',async()=>{
     const run=JSON.parse(texts[`${folder}/run.json`]);
     assert.deepEqual([run.plugin_version,run.videos.done,Boolean(run.finished_at),run.settings.options.cookielessRequests],['9.9.9',2,true,true]);
     assert.equal(texts[`${folder}/sample.txt`],'https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222\n');
+    // The same comments in Apify's format.
+    const apify=JSON.parse(texts[`${folder}/comments_apify.json`]);
+    assert.deepEqual([apify.length,apify[0].cid,apify[0].text],[1,'7','hallo']);
+});
+test('a run\'s per-video limits reach the loader and run.json',async()=>{
+    const {zs,texts}=await batchHarness({});
+    const starts=[];
+    zs.batch_controller=async()=>async message=>{if(message.action==='start')starts.push(message.options);return {state:'done',message:''};};
+    await zs.batch_load('111','limited',{commentsPerVideo:'500',repliesPerComment:'0'});
+    await zs.batch_start();await zs.batch_run;
+    assert.deepEqual(JSON.parse(JSON.stringify(starts)),[{max:500,includeReplies:false,maxReplies:0}]);
+    assert.deepEqual(JSON.parse(texts['tidaltales-comments/runs/limited/run.json']).limits,{commentsPerVideo:500,repliesPerComment:0});
+    await zs.batch_load('111','all',{commentsPerVideo:'',repliesPerComment:''});
+    assert.deepEqual(JSON.parse(JSON.stringify(zs.run_options())),{max:0,includeReplies:true,maxReplies:0});
 });
 test('a named run records its hashtags and writes the sampling frame',async()=>{
     const {zs,tables,texts}=await batchHarness({});
@@ -552,7 +566,7 @@ test('dashboard lists a hashtag\'s videos and counts each video\'s comments',asy
     assert.deepEqual([progress.comments,progress.media,progress.run['9'].state],[{1:2,2:1},{1:'complete'},'pending']);
 });
 
-test('a dashboard search scrolls the hashtag page in a background tab',async()=>{
+test('a dashboard search scrolls the hashtag page in its own window',async()=>{
     const {zs,opened,injected}=harness();await zs.ready;
     zs.sleep=async()=>{};zs.wait_for_tab_load=()=>async()=>{};
     await assert.rejects(zs.search_start('two words'),/Enter one hashtag/);

@@ -1,7 +1,9 @@
 /* The dashboard: the collection on one page. Start hashtag searches, follow
  * them and the collection run as jobs, and see a job's videos (as cards with
- * thumbnails) under Results; pick some and collect their comments as a run. Everything comes from the
- * background page (zs-background.js, batch.js); nothing leaves the browser.
+ * thumbnails) under Results. A run works like Apify's TikTok Comments
+ * Scraper: a list of video links, per-video limits, and its comments in
+ * Apify's format. Everything comes from the background page
+ * (zs-background.js, batch.js); nothing leaves the browser.
  */
 const $ = id => document.getElementById(id);
 const bg = () => browser.extension.getBackgroundPage().zeeschuimer;
@@ -56,7 +58,7 @@ function jobList(hashtags, stats) {
         const actions = [];
         if (state === 'running') actions.push(['Pause', () => bg().batch_pause()]);
         else if (batchStatus.pending) actions.push([state === 'paused' ? 'Resume' : 'Start', () => bg().batch_start()]);
-        actions.push(['Open run folder', () => bg().run_show_folder()]);
+        actions.push(['Save Apify JSON', () => bg().run_save_apify()], ['Open run folder', () => bg().run_show_folder()]);
         jobs.push({key: 'run', title: 'Collection run', status: run.progress, detail: run.detail, fraction: run.fraction || 0, actions,
             empty: 'This run has no videos.'});
     }
@@ -119,8 +121,9 @@ function renderSelection() {
     const count = selected.size;
     $('selection-bar').hidden = !count;
     $('selected-count').textContent = `${plural(count, 'video')} selected`;
-    $('run-start').disabled = busy || !count || Boolean(batchStatus && batchStatus.state === 'running');
-    $('run-start').title = batchStatus && batchStatus.state === 'running' ? 'Pause the running run first.' : '';
+    const running = Boolean(batchStatus && batchStatus.state === 'running');
+    $('run-start').disabled = busy || running;
+    $('run-start').title = running ? 'Pause the running run first.' : '';
     for (const [id, element] of elements) {
         element.classList.toggle('selected', selected.has(id));
         element.querySelector('.pick input').checked = selected.has(id);
@@ -250,15 +253,28 @@ function toggleSearch(event) {
     });
 }
 
-function startRun() {
+// The selected videos go into the run's link list, once each.
+function addLinks() {
+    const lines = $('links').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+    const urls = cards.filter(card => selected.has(card.id) && !lines.some(line => line.includes(card.id))).map(card => card.url);
+    $('links').value = [...lines, ...urls].join('\n');
+    selected.clear();
+    renderSelection();
+    $('links').scrollIntoView({block: 'center'});
+    $('links').focus();
+}
+
+function startRun(event) {
+    event.preventDefault();
     return act(async () => {
         const zs = bg();
-        const {queued, unknown, name} = await zs.batch_load([...selected].join('\n'), $('run-name').value);
+        const {queued, unknown, name} = await zs.batch_load($('links').value, $('run-name').value,
+            {commentsPerVideo: $('limit-comments').value, repliesPerComment: $('limit-replies').value});
         await zs.batch_start();
-        selected.clear();
+        $('links').value = '';
         view = 'run';
         return `Run "${name}" started with ${full(queued)} videos. Its files go to Downloads / tidaltales-comments / runs / ${name}.` +
-            (unknown.length ? ` ${unknown.length} skipped.` : '');
+            (unknown.length ? ` ${unknown.length} line${unknown.length === 1 ? '' : 's'} skipped (not a TikTok video link or ID).` : '');
     });
 }
 
@@ -268,7 +284,8 @@ document.addEventListener('DOMContentLoaded', () => {
     $('sort').addEventListener('change', renderCards);
     $('select-all').addEventListener('click', () => { for (const card of cards) selected.add(card.id); renderSelection(); });
     $('select-none').addEventListener('click', () => { selected.clear(); renderSelection(); });
-    $('run-start').addEventListener('click', startRun);
+    $('add-links').addEventListener('click', addLinks);
+    $('links-form').addEventListener('submit', startRun);
     refresh();
     const timer = window.setInterval(refresh, 3000);
     window.addEventListener('unload', () => window.clearInterval(timer), {once: true});

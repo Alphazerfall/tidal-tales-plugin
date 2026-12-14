@@ -59,7 +59,7 @@ function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, 
         if (env.requests.length > failAfter) return null;
         const cursor = Number(params.cursor);
         if (path.endsWith('/reply/')) {
-            const n = Math.min(pageSize, replies - cursor);
+            const n = Math.min(pageSize, Number(params.count) || pageSize, replies - cursor);
             return page(path, {status_code: 0, comments: Array.from({length: n}, (_, i) => ({cid: `${params.comment_id}-r${cursor + i}`})),
                 cursor: cursor + n, has_more: cursor + n < replies ? 1 : 0});
         }
@@ -143,6 +143,16 @@ test('API mode pages through comments and replies until has_more ends', async ()
     // Every page, including the video's own page, is stored; "saved" counts the video too.
     assert.deepEqual([status.saved, status.total, status.requests, status.retries], [120 + 40 * 60 + 1, 120 + 40 * 60, env.requests.length + 1, 0]);
     assert.ok(status.endedAt > status.startedAt);
+});
+
+test('API mode loads at most maxReplies replies per comment', async () => {
+    const env = apiEnv({total: 120, replies: 60});
+    const loader = factory()(env);
+    loader.command({action: 'start', options: {maxReplies: 10}});
+    const status = await settle(loader);
+    // 40 threads, one request of 10 each; no second pass for the "missing" rest.
+    assert.deepEqual([status.comments, status.replies, env.requests.filter(([path]) => path.endsWith('/reply/')).length], [120, 400, 40]);
+    assert.equal(status.message, 'Loaded 120 comments and 400 replies (at most 10 per comment, as set for this run).');
 });
 
 test('starting on another video in the same tab finishes the old run first', async () => {

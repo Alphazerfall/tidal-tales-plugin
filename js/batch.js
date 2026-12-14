@@ -75,8 +75,10 @@ Object.assign(zeeschuimer, {
     // bare ID gets its author from the database (e.g. a hashtag candidate),
     // else the placeholder "_": TikTok's API needs only the ID, and the
     // batch without a tab never opens the URL. A tab opening /@_/video/<id>
-    // relies on TikTok resolving it (not verified).
-    async batch_load(text, name) {
+    // relies on TikTok resolving it (not verified). `limits` are Apify's
+    // per-video limits: top-level comments, and replies per comment (0: no
+    // replies); empty or missing means all.
+    async batch_load(text, name, limits = {}) {
         await this.batch_ready;
         if (this.batch && this.batch.state === 'running') throw new Error('Pause the running batch before loading a new list.');
         const items = [];
@@ -104,8 +106,10 @@ Object.assign(zeeschuimer, {
         }
         if (!items.length) throw new Error('No usable TikTok video URLs or video IDs in the list.');
         const runName = this.run_name(name);
+        const limit = value => value === '' || value == null || !(Number(value) >= 0) ? null : Math.floor(Number(value));
         this.batch = {id: `batch-${Date.now()}`, name: runName, folder: `tidaltales-comments/runs/${runName}`,
-            createdAt: Date.now(), state: 'ready', message: '', tabId: null, waitUntil: null, items};
+            createdAt: Date.now(), state: 'ready', message: '', tabId: null, waitUntil: null, items,
+            limits: {commentsPerVideo: limit(limits.commentsPerVideo) || null, repliesPerComment: limit(limits.repliesPerComment)}};
         await this.batch_save();
         await this.run_start_files();
         return {queued: items.length, unknown, name: runName};
@@ -130,11 +134,30 @@ Object.assign(zeeschuimer, {
         await this.run_write('run.json', JSON.stringify(this.run_manifest(), null, 2));
     },
 
-    // All of the run's comments in one file, and the final run.json.
+    // All of the run's comments in one file, in Apify's format too, and the
+    // final run.json.
     async run_finish_files() {
         const rows = await db.items.where('data.aweme_id').anyOf(this.batch.items.map(item => item.videoId)).toArray();
         await this.run_write('comments.jsonl', jsonl(seminarComments(rows, this.run_id()).records));
+        await this.run_save_apify(rows);
         await this.run_write('run.json', JSON.stringify(this.run_manifest(), null, 2));
+    },
+
+    // comments_apify.json: the run's comments so far, as Apify's TikTok
+    // Comments Scraper exports them (the video rows supply the authors).
+    async run_save_apify(rows) {
+        const ids = this.batch.items.map(item => item.videoId);
+        rows = rows || await db.items.where('data.aweme_id').anyOf(ids).toArray();
+        const videos = await db.items.where('item_id').anyOf(ids).toArray();
+        const comments = commentsForExport([...videos, ...rows]);
+        const saved = await this.run_write('comments_apify.json', JSON.stringify(comments, null, 2));
+        return saved ? `Saved ${comments.length} comments to the run folder as comments_apify.json.` : this.batch.saveError;
+    },
+
+    // The loader's options for a run's videos.
+    run_options() {
+        const {commentsPerVideo, repliesPerComment} = this.batch.limits || {};
+        return {max: commentsPerVideo || 0, includeReplies: repliesPerComment !== 0, maxReplies: repliesPerComment || 0};
     },
 
     run_id() {
@@ -149,6 +172,7 @@ Object.assign(zeeschuimer, {
         const iso = time => time ? new Date(time).toISOString() : null;
         return {run: batch.name, run_id: this.run_id(), plugin_version: browser.runtime.getManifest().version,
             created_at: iso(batch.createdAt), finished_at: iso(batch.finishedAt), hashtags: batch.hashtags || [],
+            limits: batch.limits || {commentsPerVideo: null, repliesPerComment: null},
             videos: {total: status.total, done: status.done, failed: status.failed, skipped: status.skipped},
             settings: this.capture_settings_snapshot(),
             pacing: {pause_between_videos_ms: this.BATCH_PAUSE_MS, pause_between_requests_ms: [300, 700], reply_threads_in_parallel: tidalReplyParallel,
@@ -157,12 +181,14 @@ Object.assign(zeeschuimer, {
     },
 
     // Writes a file into the run's folder; a failure stays in the status.
+    // Returns whether it was saved.
     async run_write(name, text) {
         const result = await tidalStorage.saveText(`${this.batch.folder}/${name}`, text);
         // Kept apart from the message, which later steps overwrite.
         if (result.status !== 'complete') {
             this.batch.saveError = `Could not save ${name} to Downloads (${result.error || result.status}). Export from the popup before closing Firefox.`;
         }
+        return result.status === 'complete';
     },
 
     // Shows the run's folder in the file manager, by its run.json.
@@ -240,23 +266,26 @@ Object.assign(zeeschuimer, {
     },
 
     // Loads `url` in tab `tabId` if it still exists, else in a new background
-    // tab, and waits for it. Returns the tab's id.
-    async open_tab(tabId, url) {
+    // tab (or, with `ownWindow`, a new unfocused window the user can watch,
+    // which Firefox does not throttle), and waits for it. Returns the tab's id.
+    async open_tab(tabId, url, ownWindow = false) {
         let tab = null;
         if (tabId != null) {
             try { tab = await browser.tabs.get(tabId); } catch (_) { tab = null; }
         }
         const loaded = this.wait_for_tab_load();
-        tab = tab ? await browser.tabs.update(tab.id, {url}) : await browser.tabs.create({url, active: false});
+        tab = tab ? await browser.tabs.update(tab.id, {url})
+            : ownWindow ? (await browser.windows.create({url, focused: false, width: 520, height: 900})).tabs[0]
+            : await browser.tabs.create({url, active: false});
         await loaded(tab.id);
         return tab.id;
     },
 
     // The dashboard's hashtag search: the comment loader scrolls TikTok's tag
-    // page in a background tab, as on a tag page the user opened (TikTok's
+    // page in its own window, as on a tag page the user opened (TikTok's
     // hashtag endpoints refuse unsigned requests), and the listed videos are
-    // captured as hashtag candidates. Firefox throttles background tabs; if
-    // the list stalls there, showing the tab helps.
+    // captured as hashtag candidates. The window stays visible, so the user
+    // sees the search (and any captcha).
     search: null,
 
     async search_start(text, max) {
@@ -265,7 +294,7 @@ Object.assign(zeeschuimer, {
         if (!/^[\p{L}\p{N}_]+$/u.test(tag)) throw new Error('Enter one hashtag, for example #bundestag.');
         const settings = this.capture_settings;
         if (settings.paused || !settings.modules.tiktok) throw new Error('Turn on collecting videos (and resume capture) first.');
-        const tabId = await this.open_tab(this.search && this.search.tabId, `https://www.tiktok.com/tag/${encodeURIComponent(tag)}`);
+        const tabId = await this.open_tab(this.search && this.search.tabId, `https://www.tiktok.com/tag/${encodeURIComponent(tag)}`, true);
         this.search = {tag, tabId};
         await this.sleep(1500);
         return this.loader_command(tabId, {action: 'start', options: {max: Number(max) > 0 ? Number(max) : 0}});
@@ -290,11 +319,16 @@ Object.assign(zeeschuimer, {
         this.batch_badge();
     },
     async captcha_show() {
-        if (this.captcha_tab != null) await browser.tabs.update(this.captcha_tab, {active: true});
+        if (this.captcha_tab != null) await this.show_tab(this.captcha_tab);
     },
 
     async search_show() {
-        if (this.search) await browser.tabs.update(this.search.tabId, {active: true});
+        if (this.search) await this.show_tab(this.search.tabId);
+    },
+
+    async show_tab(tabId) {
+        const tab = await browser.tabs.update(tabId, {active: true});
+        await browser.windows.update(tab.windowId, {focused: true});
     },
 
     // Resolves when the tab finishes loading, or after 45 s; the loader copes
@@ -318,7 +352,7 @@ Object.assign(zeeschuimer, {
     async batch_controller(item) {
         if (this.capture_settings.options.cookielessRequests) {
             const loader = tidalCommentLoaderFactory(this.video_env(item));
-            return async message => loader.command(message.action === 'start' ? {...message, options: {direct: true}} : message);
+            return async message => loader.command(message.action === 'start' ? {...message, options: {...message.options, direct: true}} : message);
         }
         const tabId = await this.batch_open(item.url);
         await this.sleep(1500);
@@ -352,7 +386,7 @@ Object.assign(zeeschuimer, {
         try {
             const command = await this.batch_controller(item);
             // In a tab, a no-op if auto-load already started the loader.
-            status = await command({action: 'start'});
+            status = await command({action: 'start', options: this.run_options()});
             const progress = () => status ? [status.requests, status.comments, status.replies].join('/') : '';
             let last = progress(), lastChange = Date.now();
             while (status && status.state === 'running' && this.batch.state === 'running' && Date.now() - lastChange < this.BATCH_STALL_MS) {

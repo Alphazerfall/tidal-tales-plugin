@@ -183,10 +183,10 @@
 
         // Loads the given reply threads, REPLY_PARALLEL at a time. Returns
         // null, or the reason one of them stopped (the others then stop too).
-        async function loadThreads(videoId, ids, startPath) {
+        async function loadThreads(videoId, ids, startPath, limit) {
             let next = 0, reason = null;
             const worker = async () => {
-                while (!reason && next < ids.length) reason = await loadReplies(videoId, ids[next++], startPath) || reason;
+                while (!reason && next < ids.length) reason = await loadReplies(videoId, ids[next++], startPath, limit) || reason;
             };
             await Promise.all(Array.from({length: Math.min(REPLY_PARALLEL, ids.length)}, worker));
             return reason;
@@ -196,15 +196,19 @@
             return status.comments + status.replies;
         }
 
-        async function loadReplies(videoId, commentId, startPath) {
+        async function loadReplies(videoId, commentId, startPath, limit) {
             let cursor = 0;
             for (;;) {
                 await env.sleep(env.apiDelay());
                 const reason = interrupted(startPath);
                 if (reason) return reason;
-                const page = await request(REPLY_LIST, {item_id: videoId, comment_id: commentId, cursor, count: PAGE_SIZE});
+                const count = Math.min(PAGE_SIZE, limit - thread(commentId).size);
+                const page = await request(REPLY_LIST, {item_id: videoId, comment_id: commentId, cursor, count});
                 if (!page) return interrupted(startPath) || REFUSED;
                 countPage(page.comments, commentId);
+                // A capped thread is not marked finished: a later run without
+                // the limit loads the rest.
+                if (thread(commentId).size >= limit) return null;
                 const next = Number(page.cursor);
                 if (!page.has_more || !(next > cursor)) {
                     finishedNow.push(commentId);
@@ -270,8 +274,9 @@
                 let reason = null;
                 if (options.includeReplies) {
                     const ids = comments.filter(comment => comment && comment.cid != null && Number(comment.reply_comment_total) > 0 &&
-                        wantReplies(String(comment.cid), Number(comment.reply_comment_total))).map(comment => String(comment.cid));
-                    reason = await loadThreads(videoId, ids, startPath);
+                        wantReplies(String(comment.cid), Math.min(Number(comment.reply_comment_total), options.maxReplies)))
+                        .map(comment => String(comment.cid));
+                    reason = await loadThreads(videoId, ids, startPath, options.maxReplies);
                 }
                 // This page and its threads are done (unless a thread stopped).
                 if (env.saveProgress && (finishedNow.length || (more && !reason))) {
@@ -301,13 +306,16 @@
             // resumes instead of starting over.
             const missing = (parentId, expected) => !finished.has(parentId) && thread(parentId).size < expected;
             let reason = await walkComments(videoId, first, resumeAt, options, startPath, missing);
-            if (!reason && options.includeReplies && options.max === Infinity && incomplete()) {
+            if (!reason && options.includeReplies && options.max === Infinity && options.maxReplies === Infinity && incomplete()) {
                 update({pass: 2, message: 'Checking for comments missed in the first pass…'});
                 await env.sleep(env.apiDelay());
                 const again = await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE});
                 reason = again ? await walkComments(videoId, again, 0, options, startPath, missing) : interrupted(startPath) || REFUSED;
             }
             if (reason) return finish(stopState(reason), reason);
+            if (options.includeReplies && options.maxReplies !== Infinity) {
+                return finish('done', `Loaded ${status.comments} comments and ${status.replies} replies (at most ${options.maxReplies} per comment, as set for this run).`);
+            }
             if (!incomplete()) return finish('done', 'All comments loaded.');
             finish('done', `Loaded ${collected()} of ${status.total} (${Math.floor(collected() / status.total * 100)}%). ` +
                 'TikTok did not return the rest; these are probably deleted, hidden or filtered comments.');
@@ -354,6 +362,8 @@
             const options = {
                 max: Number(rawOptions.max) > 0 ? Number(rawOptions.max) : Infinity,
                 includeReplies: rawOptions.includeReplies !== false,
+                // Replies per thread (Apify's maxRepliesPerComment); API mode only.
+                maxReplies: Number(rawOptions.maxReplies) > 0 ? Number(rawOptions.maxReplies) : Infinity,
                 // The extension always sends its "Direct requests" setting
                 // (off by default); without it the loader tries direct first.
                 direct: rawOptions.direct !== false
