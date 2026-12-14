@@ -253,6 +253,11 @@ test('directly fetched pages are stored and report how many items were stored',a
     // Already stored items still count as stored; nothing is duplicated.
     assert.equal((await send(get)).stored,2);
     assert.equal(tables.items.rows.length,2);
+    // A run without replies stores no reply previews.
+    context.fetch=async()=>({ok:true,status:200,text:async()=>JSON.stringify({comments:[{cid:'3',reply_comment:[{cid:'4'}]}]})});
+    zs.parse_tiktok=body=>JSON.parse(body).comments.flatMap(c=>[c,...(c.reply_comment||[])]).map(c=>({id:c.cid,_tt_type:'comment',aweme_id:'700'}));
+    assert.equal((await send({...get,replyPreviews:false})).stored,1);
+    assert.equal((await send(get)).stored,2);
 });
 
 test('opened videos load in the background once; auto-started ones stop when the tab moves on',async()=>{

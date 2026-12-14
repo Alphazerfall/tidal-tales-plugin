@@ -542,7 +542,7 @@ Object.assign(zeeschuimer, {
         return {
             now: () => Date.now(), path: () => new URL(item.url).pathname,
             videoId: () => item.videoId, hashtag: () => null,
-            fetchPage: (path, params) => this.direct_get({path, params}, page),
+            fetchPage: (path, params, flags) => this.direct_get({path, params, ...flags}, page),
             known: videoId => this.known_comments(videoId),
             saveProgress: (videoId, threads, cursor) => this.video_progress_save(videoId, threads, cursor),
             apiDelay: () => 300 + Math.random() * 400,

@@ -73,6 +73,8 @@ function jobStatus(job) {
     return [summary.progress.replace(/^[^·]+· /, ''), summary.detail].filter(Boolean).join(' · ');
 }
 
+const limited = job => Boolean(job && job.limits && (job.limits.commentsPerVideo != null || job.limits.repliesPerComment != null));
+
 function limitText(value, none) {
     return value == null ? 'all' : value === 0 ? none : full(value);
 }
@@ -100,7 +102,10 @@ function jobDetails(job) {
         add('Videos', `${full(job.done)} done, ${full(job.failed)} failed, ${full(job.skipped)} skipped, ${full(job.pending)} to go`);
     }
     if (job.collected) {
-        add('Comments', `${full(job.collected)} collected${job.expected ? ` of ${full(job.expected)} counted by TikTok (${Math.round(100 * job.collected / job.expected)}%)` : ''}`);
+        // With a limit, a share of TikTok's count measures the limit, not coverage.
+        add('Comments', `${full(job.collected)} collected` + (!job.expected ? '' : limited(job)
+            ? `, as limited for this job (TikTok counts ${full(job.expected)})`
+            : ` of ${full(job.expected)} counted by TikTok (${Math.round(100 * job.collected / job.expected)}%)`));
     }
     if (job.events && (job.events.captchas || job.events.rateLimits)) {
         add('Interruptions', `${plural(job.events.captchas, 'captcha')}, ${plural(job.events.rateLimits, 'rate-limit wait')}`);
@@ -247,14 +252,16 @@ const MEDIA = {complete: ['video downloaded', ''], pending: ['downloading video�
 const RUN_STATE = {pending: 'Queued', running: 'Loading comments…', done: 'Done', failed: 'Failed', skipped: 'Skipped'};
 
 function renderProgress({comments, media, run}) {
+    // A job with limits shows counts only (see jobDetails).
+    const share = !limited(viewedJob());
     for (const card of cards) {
         const element = elements.get(card.id);
         const got = comments[card.id] || 0;
         const bar = element.querySelector('progress');
-        bar.hidden = !(got && card.comments);
+        bar.hidden = !(got && card.comments && share);
         if (!bar.hidden) bar.value = Math.min(1, got / card.comments);
         element.querySelector('.collected').textContent = got
-            ? `${full(got)} collected${card.comments ? ` (${Math.min(100, Math.round(100 * got / card.comments))}%)` : ''}` : 'No comments collected';
+            ? `${full(got)} collected${card.comments && share ? ` (${Math.min(100, Math.round(100 * got / card.comments))}%)` : ''}` : 'No comments collected';
         const [label, tone] = MEDIA[media[card.id]] || ['metadata only', ''];
         const line = element.querySelector('.media');
         line.textContent = label;

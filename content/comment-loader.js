@@ -90,7 +90,7 @@
 
         // An empty body, invalid JSON or a non-zero status_code is TikTok's
         // way of refusing; retry with backoff before giving up.
-        async function request(path, params) {
+        async function request(path, params, flags) {
             let why = 'no response';
             for (let attempt = 0; attempt <= RETRY_WAITS.length; attempt++) {
                 if (attempt) {
@@ -102,7 +102,7 @@
                 }
                 update({requests: status.requests + 1});
                 let page = null;
-                try { page = await env.fetchPage(path, params); } catch (error) { why = String(error && error.message || error); continue; }
+                try { page = await env.fetchPage(path, params, flags); } catch (error) { why = String(error && error.message || error); continue; }
                 let data = null;
                 try { data = page && page.text ? JSON.parse(page.text) : null; } catch (_) { /* refusal */ }
                 const code = data && typeof data === 'object' ? (data.status_code != null ? data.status_code : data.statusCode) : 1;
@@ -228,6 +228,16 @@
             update({comments: topIds.size, replies, known: topIds.size + replies});
         }
 
+        // One page of the top-level list. A comment limit asks TikTok for
+        // only the comments still missing (it honours count), so the limit
+        // is exact instead of rounded up to a page. A run without replies
+        // has the background drop the reply preview TikTok embeds in each
+        // comment, so none are stored.
+        function commentPage(videoId, cursor, options) {
+            const count = Math.max(1, Math.min(PAGE_SIZE, options.max - status.comments));
+            return request(COMMENT_LIST, {aweme_id: videoId, cursor, count}, {replyPreviews: options.includeReplies});
+        }
+
         function stopState(reason) {
             return reason === 'Stopped.' ? 'stopped' : 'done';
         }
@@ -253,7 +263,7 @@
                 const more = !atLimit && next > cursor && Boolean(page.has_more || comments.length || next < end);
                 // The next page loads while this page's reply threads do.
                 const nextPage = more ? env.sleep(env.apiDelay())
-                    .then(() => interrupted(startPath) ? null : request(COMMENT_LIST, {aweme_id: videoId, cursor: next, count: PAGE_SIZE})) : null;
+                    .then(() => interrupted(startPath) ? null : commentPage(videoId, next, options)) : null;
                 let reason = null;
                 if (options.includeReplies) {
                     const ids = comments.filter(comment => comment && comment.cid != null && Number(comment.reply_comment_total) > 0 &&
@@ -292,7 +302,7 @@
             if (!reason && options.includeReplies && options.max === Infinity && options.maxReplies === Infinity && incomplete()) {
                 update({pass: 2, message: 'Checking for comments missed in the first pass…'});
                 await env.sleep(env.apiDelay());
-                const again = await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE});
+                const again = await commentPage(videoId, 0, options);
                 reason = again ? await walkComments(videoId, again, 0, options, startPath, missing) : interrupted(startPath) || REFUSED;
             }
             if (reason) return finish(stopState(reason), reason);
@@ -366,8 +376,9 @@
             } catch (_) { /* optional */ }
             // What earlier runs stored counts as loaded; see `missing` in runApi.
             if (env.known) seed(await env.known(videoId).catch(() => null));
+            if (status.comments >= options.max) return finish('done', 'Reached the comment limit.');
             if (resumeAt) update({message: `Continuing at position ${resumeAt} of the comment list…`});
-            const first = await request(COMMENT_LIST, {aweme_id: videoId, cursor: resumeAt, count: PAGE_SIZE});
+            const first = await commentPage(videoId, resumeAt, options);
             if (!first) return finish('done', REFUSED);
             const total = Number(first.total);
             if (!status.total && Number.isFinite(total) && total > 0) update({total});

@@ -454,9 +454,19 @@ window.zeeschuimer = {
         }
         if ([403, 429].includes(response.status)) this.direct_cooldown_until = Date.now() + this.DIRECT_COOLDOWN_MS;
         // An error status keeps its code (for the status line) but no body.
-        const text = response.ok ? await response.text() : '';
+        let text = response.ok ? await response.text() : '';
+        if (text && message.replyPreviews === false) text = this.without_reply_previews(text);
         const stored = text ? await this.enqueue(() => this.parse_request(text, tab.url, url.href, tab.id)) : 0;
         return {url: url.href, status: response.status, text, stored};
+    },
+    // A comment page without the reply preview TikTok embeds in each comment
+    // (reply_comment), for a run that collects no replies.
+    without_reply_previews(text) {
+        let data;
+        try { data = JSON.parse(text); } catch (_) { return text; }
+        if (!data || !Array.isArray(data.comments)) return text;
+        for (const comment of data.comments) if (comment && typeof comment === 'object') delete comment.reply_comment;
+        return JSON.stringify(data);
     },
     // The detail page plays a video with this file. TikTok's embedded player
     // refuses extension pages, and extension pages may not open downloaded

@@ -65,7 +65,7 @@ function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, 
         // An empty page that claims the end, with comments after it.
         if (cursor === holeAt) return page(path, {status_code: 0, total: count, cursor: cursor + pageSize, has_more: 0, comments: []});
         const end = walks === 1 ? Math.min(total, firstWalkStopsAt) : total;
-        const n = Math.max(0, Math.min(pageSize, end - cursor));
+        const n = Math.max(0, Math.min(pageSize, Number(params.count) || pageSize, end - cursor));
         return page(path, {status_code: 0, total: count, cursor: cursor + n, has_more: cursor + n < end && cursor !== falseEndAt ? 1 : 0,
             comments: Array.from({length: n}, (_, i) => ({cid: String(cursor + i), reply_comment_total: (cursor + i) % 3 ? 0 : replies}))});
     };
@@ -148,9 +148,16 @@ test('starting on another video in the same tab finishes the old run first', asy
 test('API mode respects the limit, skips replies, and stops on request', async () => {
     const env = apiEnv({total: 1000, replies: 5});
     const loader = factory()(env);
+    const flags = [];
+    const fetch = env.fetchPage;
+    env.fetchPage = (path, params, flag) => { flags.push(flag); return fetch(path, params); };
     loader.command({action: 'start', options: {max: 60, includeReplies: false}});
     const status = await settle(loader);
-    assert.deepEqual([status.comments, status.replies, status.message], [100, 0, 'Reached the comment limit.']);
+    // Exact: the second page asks only for the 10 still missing.
+    assert.deepEqual([status.comments, status.replies, status.message], [60, 0, 'Reached the comment limit.']);
+    assert.deepEqual(env.requests.map(([, params]) => params.count), [50, 10]);
+    // Without replies, the background is told to drop reply previews.
+    assert.deepEqual(flags.slice(1).map(flag => flag.replyPreviews), [false, false]);
 
     const endless = apiEnv({total: 1e9});
     const second = factory()(endless);
