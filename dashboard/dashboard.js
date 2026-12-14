@@ -8,7 +8,9 @@
 const $ = id => document.getElementById(id);
 const bg = () => browser.extension.getBackgroundPage().zeeschuimer;
 const full = value => new Intl.NumberFormat().format(Number(value) || 0);
-const compact = value => value == null ? '–' : new Intl.NumberFormat(undefined, {notation: 'compact'}).format(value);
+// Short counts for the cards' icon row (560K, 3.6K, as on TikTok): some
+// locales, German among them, abbreviate only from a million. Hover shows full().
+const compact = value => value == null ? '–' : new Intl.NumberFormat('en', {notation: 'compact'}).format(value);
 const plural = (count, one, many = `${one}s`) => `${full(count)} ${count === 1 ? one : many}`;
 // Local time, to the minute, with the time zone.
 const when = time => time ? new Date(time).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) : '–';
@@ -18,6 +20,7 @@ let cards = [];             // videoCard() objects of the view
 let loadedFor = '';         // what the cards were loaded for; reload when it changes
 let jobs = [];              // jobs_status(), newest first
 let busy = false;
+let detailsOpen = false;    // the selected job's details
 const elements = new Map(); // video id → card element, reused so thumbnails stay put
 const selected = new Set();
 
@@ -43,6 +46,24 @@ function viewQuery() {
     return view && view.startsWith('job:') ? {job: view.slice(4)} : view && view.startsWith('tag:') ? {tag: view.slice(4)} : {};
 }
 
+// An icon from the sprite in dashboard.html.
+function icon(name) {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+    use.setAttribute('href', `#i-${name}`);
+    svg.setAttribute('class', 'i');
+    svg.append(use);
+    return svg;
+}
+
+// Points an icon span at another icon, with what it means on hover and for screen readers.
+function setIcon(span, name, label, tone = '') {
+    if (name) span.querySelector('use').setAttribute('href', `#i-${name}`);
+    span.title = label;
+    span.setAttribute('aria-label', label);
+    span.dataset.tone = tone;
+}
+
 function el(tag, className, text) {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -66,11 +87,14 @@ function duration(from, to) {
 // One line under the title: where the job is.
 function jobStatus(job) {
     if (job.state === 'searching') return `${plural(job.search.found || 0, 'video')} found so far`;
-    if (job.state === 'queued') return 'Waits for the running job';
+    if (job.state === 'queued') return 'waits for the running job';
     if (!job.total) return '';
-    if (job.state === 'review') return `${plural(job.total, 'video')} found`;
-    const summary = batchSummary({...job, name: ''});
-    return [summary.progress.replace(/^[^·]+· /, ''), summary.detail].filter(Boolean).join(' · ');
+    if (job.state === 'review') return `${plural(job.total, 'video')} found; select the ones to collect`;
+    if (['running', 'paused'].includes(job.state)) {
+        const summary = batchSummary({...job, name: ''});
+        return [summary.progress.replace(/^[^·]+· /, ''), summary.detail].filter(Boolean).join(' · ');
+    }
+    return [plural(job.total, 'video'), plural(job.collected || 0, 'comment'), job.finishedAt && when(job.finishedAt)].filter(Boolean).join(' · ');
 }
 
 const limited = job => Boolean(job && job.limits && (job.limits.commentsPerVideo != null || job.limits.repliesPerComment != null));
@@ -129,9 +153,9 @@ function jobActions(job) {
     if (job.state === 'paused') actions.push(['Resume', () => zs.job_start(job.id)]);
     if (job.state === 'queued' || job.state === 'ready') actions.push(['Start', () => zs.job_start(job.id)]);
     const collecting = job.total && !['queued', 'review'].includes(job.state);
-    if (collecting) actions.push(['Save Apify JSON', () => zs.run_save_apify(job.id)]);
-    if (job.total) actions.push(['Open folder', () => zs.run_show_folder(job.id)]);
-    if (!['running', 'searching'].includes(job.state)) actions.push(['Remove', () => zs.job_remove(job.id), 'Removes the job from this list; its files and collected data stay.']);
+    if (collecting) actions.push(['Save Apify JSON', () => zs.run_save_apify(job.id), 'Save the comments as Apify JSON (comments_apify.json)', 'save']);
+    if (job.total) actions.push(['Open folder', () => zs.run_show_folder(job.id), 'Open the job\'s folder in Downloads', 'folder']);
+    if (!['running', 'searching'].includes(job.state)) actions.push(['Remove', () => zs.job_remove(job.id), 'Remove the job from this list; its files and collected data stay', 'trash']);
     return actions;
 }
 
@@ -145,8 +169,9 @@ function listItem({key, title, state, status, actions = [], fraction, details}) 
     if (status) main.append(el('span', 'job-status', status));
     main.addEventListener('click', () => { view = key; refresh(); });
     const buttons = el('div', 'job-actions');
-    for (const [label, action, hint] of actions) {
-        const button = el('button', 'secondary', label);
+    for (const [label, action, hint, name] of actions) {
+        const button = el('button', name ? 'secondary icon' : 'secondary', name ? null : label);
+        if (name) { button.append(icon(name)); button.setAttribute('aria-label', label); }
         button.disabled = busy;
         if (hint) button.title = hint;
         button.addEventListener('click', () => act(action));
@@ -159,7 +184,14 @@ function listItem({key, title, state, status, actions = [], fraction, details}) 
         bar.value = fraction;
         item.append(bar);
     }
-    if (details) item.append(details);
+    // The record stays folded until asked for; open stays open across refreshes.
+    if (details) {
+        const more = el('details', 'job-more');
+        more.open = detailsOpen;
+        more.append(el('summary', '', 'Details'), details);
+        more.addEventListener('toggle', () => { detailsOpen = more.open; });
+        item.append(more);
+    }
     return item;
 }
 
@@ -171,11 +203,12 @@ function renderJobs(hashtags, stats) {
         view = active ? `job:${active.id}` : jobs.length ? `job:${jobs[0].id}` : 'all';
     }
     $('jobs').replaceChildren(...jobs.map(job => listItem({key: `job:${job.id}`, title: jobTitle(job), state: job.state,
-        status: [jobStatus(job), job.name].filter(Boolean).join(' · '), actions: jobActions(job),
-        fraction: job.total && !['queued', 'review'].includes(job.state) ? batchSummary(job).fraction || 0 : null,
+        status: [job.name, jobStatus(job)].filter(Boolean).join(' · '), actions: jobActions(job),
+        fraction: job.total && ['running', 'paused'].includes(job.state) ? batchSummary(job).fraction || 0 : null,
         details: `job:${job.id}` === view ? jobDetails(job) : null})));
     if (!jobs.length) $('jobs').append(el('li', 'job muted', 'No jobs yet. Add one above.'));
     const span = ({first, last}) => first ? ` · found ${new Date(first).toISOString().slice(0, 10)}${last - first > 86400000 ? ` – ${new Date(last).toISOString().slice(0, 10)}` : ''}` : '';
+    $('stored-count').textContent = `${plural(stats.media, 'video')}, ${plural(hashtags.length, 'hashtag')}`;
     $('stored').replaceChildren(listItem({key: 'all', title: 'All stored videos', status: plural(stats.media, 'video')}),
         ...hashtags.map(tag => listItem({key: `tag:${tag.tag}`, title: `#${tag.tag}`, status: `${plural(tag.videos, 'video')} from all searches${span(tag)}`})));
     const job = viewedJob();
@@ -229,7 +262,9 @@ function cardElement(card) {
     const desc = element.querySelector('.desc');
     desc.textContent = card.desc || card.id;
     desc.title = card.desc;
-    element.querySelector('.stats').textContent = `${compact(card.plays)} views · ${compact(card.comments)} comments`;
+    const views = element.querySelector('.views');
+    views.lastElementChild.textContent = compact(card.plays);
+    setIcon(views, null, `${full(card.plays)} views`);
     return element;
 }
 
@@ -246,37 +281,41 @@ function renderCards() {
     renderSelection();
 }
 
-// Neutral text; only a failed download is marked.
-const MEDIA = {complete: ['video downloaded', ''], pending: ['downloading video…', ''],
-    failed: ['video download failed', 'problem'], partial: ['some files failed', 'problem'], error: ['video download failed', 'problem']};
-const RUN_STATE = {pending: 'Queued', running: 'Loading comments…', done: 'Done', failed: 'Failed', skipped: 'Skipped'};
+// [label, tone]; no entry: only the metadata is stored. Dim marks what is
+// missing, the warning colour what failed.
+const MEDIA = {complete: ['Video downloaded', ''], pending: ['Downloading the video…', 'dim'],
+    failed: ['Video download failed', 'problem'], partial: ['Some of the video\'s files failed to download', 'problem'],
+    error: ['Video download failed', 'problem']};
+const RUN_STATE = {pending: ['clock', 'Queued'], running: ['busy', 'Loading comments…'], done: ['check', 'Done'],
+    failed: ['cross', 'Failed', 'problem'], skipped: ['skip', 'Skipped']};
 
+// The card's icon row: comments collected of TikTok's count, the video file,
+// and this job's run of the video. Details are on hover.
 function renderProgress({comments, media, run}) {
     // A job with limits shows counts only (see jobDetails).
     const share = !limited(viewedJob());
     for (const card of cards) {
         const element = elements.get(card.id);
         const got = comments[card.id] || 0;
-        const bar = element.querySelector('progress');
-        bar.hidden = !(got && card.comments && share);
-        if (!bar.hidden) bar.value = Math.min(1, got / card.comments);
-        element.querySelector('.collected').textContent = got
-            ? `${full(got)} collected${card.comments && share ? ` (${Math.min(100, Math.round(100 * got / card.comments))}%)` : ''}` : 'No comments collected';
-        const [label, tone] = MEDIA[media[card.id]] || ['metadata only', ''];
-        const line = element.querySelector('.media');
-        line.textContent = label;
-        line.className = `media ${tone}`;
-        const state = element.querySelector('.state');
+        const count = element.querySelector('.got');
+        count.lastElementChild.textContent = card.comments ? `${compact(got)}/${compact(card.comments)}` : compact(got);
+        setIcon(count, null, !got ? `No comments collected${card.comments ? ` (TikTok counts ${full(card.comments)})` : ''}`
+            : `${full(got)} comments and replies collected` + (!card.comments ? '' : share
+                ? ` of ${full(card.comments)} counted by TikTok (${Math.min(100, Math.round(100 * got / card.comments))}%)`
+                : `, as limited for this job (TikTok counts ${full(card.comments)})`), got ? '' : 'dim');
+        const [label, tone] = MEDIA[media[card.id]] || ['Metadata only; the video is not downloaded', 'dim'];
+        setIcon(element.querySelector('.file'), null, label, tone);
+        const state = element.querySelector('.run');
         const item = run[card.id];
         state.hidden = !item;
         if (item) {
-            state.textContent = item.state === 'skipped' && item.reason ? `Skipped (${item.reason})` : RUN_STATE[item.state] || item.state;
+            const [name, text, tone = ''] = RUN_STATE[item.state] || ['clock', item.state];
+            // Why the run finished or stopped this video, e.g. how much TikTok returned.
+            const why = item.state === 'skipped' && item.reason ? ` (${item.reason})` : '';
+            const note = !['running', 'pending'].includes(item.state) && item.message ? `: ${item.message}` : '';
+            setIcon(state, name, `${text}${why}${note}`, tone);
+            state.dataset.state = item.state;
         }
-        // Why a run finished or stopped this video (e.g. how much TikTok
-        // returned), visible rather than only on hover.
-        const note = element.querySelector('.note');
-        note.textContent = item && item.state !== 'running' && item.state !== 'pending' ? item.message : '';
-        note.hidden = !note.textContent;
     }
 }
 
@@ -322,7 +361,7 @@ function renderSource() {
     $('links').hidden = !links;
     $('source-note').textContent = links
         ? 'Collects the comments of these videos. Selected videos under Results can be added here.'
-        : 'Opens TikTok\'s hashtag page in its own window and scrolls it. What it finds is kept as the job\'s sampling frame, in TikTok\'s order; then the comments of these videos are collected (after your review, if ticked).';
+        : 'Scrolls TikTok\'s hashtag page in its own window; the videos found are the job\'s sampling frame, in TikTok\'s order.';
 }
 
 function addJob(event) {

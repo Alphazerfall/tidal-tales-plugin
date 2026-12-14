@@ -42,6 +42,13 @@ input, select { font: inherit; padding: 6px 8px; border: 1px solid #c9d1d6; bord
 input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; margin: 0; vertical-align: -2px; }
 button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 progress { display: block; width: 100%; height: 4px; accent-color: var(--accent); }
+/* Icons: strokes in the text colour; their meaning is in title/aria-label. */
+.sprite { position: absolute; width: 0; height: 0; overflow: hidden; }
+.i { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+button.icon { display: inline-flex; padding: 6px 7px; color: var(--ink-2); }
+button.icon:hover:not(:disabled) { color: var(--ink); }
+[data-tone=dim] { color: #aab4ba; }
+[data-tone=problem] { color: var(--warn); }
 
 /* Dashboard: a new job, the jobs, the stored videos, then the results. */
 .new-job h2 { margin: 0 10px 0 0; }
@@ -63,8 +70,10 @@ progress { display: block; width: 100%; height: 4px; accent-color: var(--accent)
 .job-main strong { font-size: 14px; }
 .job-status { color: var(--ink-2); font-size: 13px; font-variant-numeric: tabular-nums; }
 .job-actions { display: flex; gap: 8px; }
-.job progress, .job-detail { grid-column: 1 / -1; }
-.job-detail { margin: 0; color: var(--ink-2); font-size: 12.5px; }
+.job progress, .job-more { grid-column: 1 / -1; }
+.job-more summary { margin: 0; width: max-content; }
+.stored > summary { display: flex; align-items: baseline; gap: 8px; margin: 0 0 8px; color: var(--ink); font-size: 13px; }
+.stored > summary h2 { margin: 0; }
 .chip { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 10px; background: #eef1f3; color: var(--ink-2); }
 .chip.running, .chip.searching { background: #f6e6da; color: var(--accent-dark); }
 .chip.paused, .chip.review { background: #fbefd9; color: var(--warn); }
@@ -90,15 +99,15 @@ progress { display: block; width: 100%; height: 4px; accent-color: var(--accent)
 .who { color: var(--ink-2); display: flex; margin-bottom: 4px !important; }
 .who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .desc { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-.stats, .collected, .status, .note { color: var(--ink-2); font-variant-numeric: tabular-nums; }
-.collected { color: var(--ink); margin-top: 4px !important; }
-.meta progress { margin: 6px 0 2px; }
-.status::first-letter { text-transform: uppercase; }
-/* A hidden run state renders nothing, its separator included. */
-.status .state::after { content: " · "; }
-.status .problem { color: var(--warn); }
-.note { font-size: 12px; }
-.open-tiktok { margin-top: auto; padding-top: 6px; font-size: 12px; color: var(--ink-2); align-self: flex-start; }
+/* One row of icons at the card's foot: views, comments, video file, run state, TikTok link. */
+.icons { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; white-space: nowrap; margin: auto 0 0 !important; padding-top: 8px; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.icons > span { display: inline-flex; align-items: center; gap: 4px; }
+.icons .views, .icons .got { cursor: help; }
+.open-tiktok { margin-left: auto; display: inline-flex; color: var(--ink-2); }
+.open-tiktok:hover { color: var(--ink); }
+[data-tone=''] .i { color: var(--ink); }
+.run[data-state=running] .i { animation: spin 1.2s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .empty { text-align: center; padding: 40px 0; }
 .box.empty { padding: 32px 18px; }
 
