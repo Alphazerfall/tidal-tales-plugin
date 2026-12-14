@@ -399,8 +399,10 @@ function batchSummary(status) {
     if (status.skipped) progress += ` · ${number(status.skipped)} skipped (private or deleted)`;
     const parts = [];
     if (status.averageMs) {
-        parts.push(`${formatDuration(status.averageMs)} per video`);
-        if (status.state === 'running' && status.pending) parts.push(`~${formatDuration(status.averageMs * status.pending)} left`);
+        // Videos loading side by side: per video means one finished every N.
+        const each = status.averageMs / (status.parallel || 1);
+        parts.push(`${formatDuration(each)} per video`);
+        if (status.state === 'running' && status.pending) parts.push(`~${formatDuration(each * status.pending)} left`);
     }
     if (status.waitUntil && status.waitUntil > status.now) parts.push(`waiting ${formatDuration(status.waitUntil - status.now)}`);
     if (status.message) parts.push(status.message);

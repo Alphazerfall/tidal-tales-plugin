@@ -93,9 +93,8 @@ function jobStatus(job) {
     if (['running', 'paused'].includes(job.state)) {
         if (job.phase === 'media') return `saving videos first: ${full(job.media)} / ${full(job.total)}; comments follow`;
         const summary = batchSummary({...job, name: ''});
-        // The current video's live count: a video can take minutes.
-        const live = job.live && `video ${full(job.done + job.failed + job.skipped + 1)}: ${full(job.live.comments + job.live.replies)}` +
-            `${job.live.total ? ` / ${full(job.live.total)}` : ''} comments`;
+        // The videos loading now, live: one video can take minutes.
+        const live = job.live && `${plural(job.live.videos, 'video')} loading: ${full(job.live.loaded)} comments so far`;
         return [summary.progress.replace(/^[^·]+· /, ''), live, summary.detail].filter(Boolean).join(' · ');
     }
     return [plural(job.total, 'video'), plural(job.collected || 0, 'comment'), job.finishedAt && when(job.finishedAt)].filter(Boolean).join(' · ');

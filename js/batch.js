@@ -21,9 +21,19 @@
 Object.assign(zeeschuimer, {
     batch: null,
     jobs: [],
+    // Live counts of the videos loading now (not saved): video id → counts.
+    batch_live: new Map(),
     // Pauses are jittered and generous: TikTok rate-limits fast clients, and
     // the account doing the collection is the user's own.
     BATCH_PAUSE_MS: [4000, 8000],
+    // Videos whose comments load at the same time, and video pages the first
+    // pass fetches at the same time. Measured: one video at a time spends
+    // ~95 s on ~950 comments, mostly waiting on single requests, so a 223-video
+    // job took ~6 h. Each video keeps its own request pacing; after an HTTP
+    // 403/429 all of them pause together (DIRECT_COOLDOWN_MS).
+    // ponytail: fixed counts; make them settings if TikTok limits them.
+    BATCH_PARALLEL: 3,
+    MEDIA_PARALLEL: 4,
     BATCH_RATE_LIMIT_WAIT_MS: 10 * 60 * 1000,
     BATCH_MAX_ATTEMPTS: 3,
     // A video is given up only when its loader makes no progress (no new
@@ -391,7 +401,7 @@ Object.assign(zeeschuimer, {
             comments: {collected: status.collected, tiktok_count: status.expected},
             events: {captchas: job.events.captchas, rate_limit_waits: job.events.rateLimits},
             client: job.client || null, settings: this.capture_settings_snapshot(),
-            pacing: {pause_between_videos_ms: this.BATCH_PAUSE_MS, pause_between_requests_ms: [300, 700], reply_threads_in_parallel: tidalReplyParallel,
+            pacing: {videos_in_parallel: this.BATCH_PARALLEL, first_pass_pages_in_parallel: this.MEDIA_PARALLEL, pause_between_videos_ms: this.BATCH_PAUSE_MS, pause_between_requests_ms: [300, 700], reply_threads_in_parallel: tidalReplyParallel,
                 rate_limit_wait_ms: this.BATCH_RATE_LIMIT_WAIT_MS, max_attempts: this.BATCH_MAX_ATTEMPTS,
                 cooldown_after_403_429_ms: this.DIRECT_COOLDOWN_MS}};
     },
@@ -450,35 +460,45 @@ Object.assign(zeeschuimer, {
     // comment count; the file is not downloaded twice (see parse_request).
     // Jobs from before 2.26 start this pass for their remaining videos.
     async batch_media(job) {
-        for (const item of job.items) {
-            if (job.state !== 'running') return;
-            if (item.state !== 'pending' || item.mediaAt) continue;
-            const page = await this.direct_get({path: new URL(item.url).pathname}, {id: -1, url: item.url}).catch(() => null);
-            // A refusal (rate limit) ends this pass; the comment pass, which
-            // retries with pauses, fetches the remaining pages itself.
-            if (page && [403, 429].includes(page.status)) break;
-            item.mediaAt = Date.now();
-            await this.batch_save();
-            const [min, max] = this.BATCH_PAUSE_MS;
-            await this.batch_wait((min + Math.random() * (max - min)) / 2);
-        }
+        const todo = job.items.filter(item => item.state === 'pending' && !item.mediaAt);
+        let next = 0, refused = false;
+        const worker = async () => {
+            while (job.state === 'running' && !refused && next < todo.length) {
+                const item = todo[next++];
+                const page = await this.direct_get({path: new URL(item.url).pathname}, {id: -1, url: item.url}).catch(() => null);
+                // A refusal (rate limit) ends this pass; the comment pass, which
+                // retries with pauses, fetches the remaining pages itself.
+                if (page && [403, 429].includes(page.status)) { refused = true; return; }
+                item.mediaAt = Date.now();
+                await this.batch_save();
+                const [min, max] = this.BATCH_PAUSE_MS;
+                await this.batch_wait((min + Math.random() * (max - min)) / 2);
+            }
+        };
+        await Promise.all(Array.from({length: this.MEDIA_PARALLEL}, worker));
         if (job.state === 'running') job.mediaDone = true;
     },
 
     async batch_loop() {
         const job = this.batch;
         if (!job.mediaDone) await this.batch_media(job);
+        await Promise.all(Array.from({length: this.BATCH_PARALLEL}, () => this.batch_worker(job)));
+        if (job.state !== 'running' || job.items.some(item => ['pending', 'running'].includes(item.state))) return;
+        job.state = 'done';
+        job.message = 'All videos processed.';
+        job.finishedAt = Date.now();
+        await this.batch_save();
+        await this.run_finish_files(job);
+        await this.batch_save();
+        return this.jobs_next();
+    },
+
+    // Takes the next pending video until none is left. batch_process marks
+    // it running before its first await, so workers never share a video.
+    async batch_worker(job) {
         while (job.state === 'running') {
             const item = job.items.find(entry => entry.state === 'pending');
-            if (!item) {
-                job.state = 'done';
-                job.message = 'All videos processed.';
-                job.finishedAt = Date.now();
-                await this.batch_save();
-                await this.run_finish_files(job);
-                await this.batch_save();
-                return this.jobs_next();
-            }
+            if (!item) return;
             const settings = this.capture_settings;
             if (settings.paused || !settings.modules.tiktok || !settings.modules.comments) {
                 job.state = 'paused';
@@ -590,7 +610,7 @@ Object.assign(zeeschuimer, {
                 await this.sleep(1000);
                 status = await command({action: 'status'});
                 // The current video's live counts for the dashboard (not saved).
-                if (status) this.batch_live = {videoId: item.videoId, comments: status.comments || 0, replies: status.replies || 0, total: status.total || null};
+                if (status) this.batch_live.set(item.videoId, {comments: status.comments || 0, replies: status.replies || 0, total: status.total || null});
                 if (progress() !== last) [last, lastChange] = [progress(), Date.now()];
             }
             if (status && status.state === 'running') {
@@ -653,7 +673,8 @@ Object.assign(zeeschuimer, {
         const count = state => batch.items.filter(item => item.state === state).length;
         const finished = batch.items.filter(item => item.endedAt && item.startedAt);
         const averageMs = finished.length ? finished.reduce((sum, item) => sum + item.endedAt - item.startedAt, 0) / finished.length : null;
-        const current = batch.items.find(item => item.state === 'running');
+        const running = batch.items.filter(item => item.state === 'running');
+        const live = running.map(item => this.batch_live.get(item.videoId)).filter(Boolean);
         const message = [batch.message, batch.saveError].filter(Boolean).join(' ');
         const handled = batch.items.filter(item => item.endedAt);
         return {id: batch.id, name: batch.name, type: batch.type, state: batch.state, message, total: batch.items.length,
@@ -662,12 +683,13 @@ Object.assign(zeeschuimer, {
             client: batch.client || null, folder: batch.folder,
             collected: handled.reduce((sum, item) => sum + (item.comments || 0) + (item.replies || 0), 0),
             expected: handled.reduce((sum, item) => sum + (item.total || 0), 0),
-            done: count('done'), failed: count('failed'), skipped: count('skipped'), pending: count('pending') + (current ? 1 : 0),
-            current: current ? current.videoId : null, averageMs, waitUntil: batch.waitUntil, now: Date.now(),
+            done: count('done'), failed: count('failed'), skipped: count('skipped'), pending: count('pending') + running.length,
+            current: running.map(item => item.videoId), averageMs, parallel: this.BATCH_PARALLEL, waitUntil: batch.waitUntil, now: Date.now(),
             // 'media' while the first pass saves the videos, then 'comments'.
             phase: batch.mediaDone ? 'comments' : 'media',
             media: batch.items.filter(item => item.mediaAt).length,
-            live: current && this.batch_live && this.batch_live.videoId === current.videoId ? this.batch_live : null};
+            // The videos loading now: comments and replies so far.
+            live: running.length ? {videos: running.length, loaded: live.reduce((sum, counts) => sum + counts.comments + counts.replies, 0)} : null};
     },
 
     // Every job for the dashboard, newest first.

@@ -318,6 +318,21 @@ async function batchHarness(results, options={}) {
     return {...h,opened};
 }
 
+test('a job loads BATCH_PARALLEL videos at a time, each video once',async()=>{
+    const {zs}=await batchHarness({});
+    let now=0,most=0;const seen=[];
+    zs.batch_controller=async item=>async message=>{
+        if(message.action!=='start')return {state:'done',message:''};
+        seen.push(item.videoId);now++;most=Math.max(most,now);
+        await new Promise(resolve=>setTimeout(resolve,5));now--;
+        return {state:'done',message:''};
+    };
+    await zs.job_create({source:'links',text:'1\n2\n3\n4\n5\n6\n7'});await zs.batch_run;
+    assert.equal(most,zs.BATCH_PARALLEL);
+    assert.deepEqual(seen.slice().sort(),['1','2','3','4','5','6','7']);
+    assert.equal(zs.batch.state,'done');
+});
+
 test('batch list accepts URLs and IDs, skips duplicates and unusable lines',async()=>{
     const {zs,tables}=await batchHarness({});
     tables.items.rows.push({id:1,item_id:'555',source_platform:'tiktok.com',data:{author:{uniqueId:'carol'}}});
@@ -350,7 +365,8 @@ test('batch retries rate-limited videos, then pauses, and survives a restart',as
     assert.equal(status.state,'paused');
     assert.match(status.message,/keeps refusing/);
     assert.equal(zs.batch.items[0].attempts,3);
-    assert.equal(zs.batch.items[1].state,'pending');
+    // The other video loaded alongside (BATCH_PARALLEL) and finished.
+    assert.equal(zs.batch.items[1].state,'done');
 
     // A batch that was running when the browser closed comes back paused.
     zs.batch.state='running';zs.batch.items[1].state='running';await zs.batch_save();
