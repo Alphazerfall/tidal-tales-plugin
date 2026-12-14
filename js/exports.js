@@ -322,6 +322,35 @@ function videoCard(item, url) {
         url: url || permalink(item) || `https://www.tiktok.com/@_/video/${item.item_id}`};
 }
 
+// A video's comments for the comment viewer: threads (top-level comments
+// with their replies, oldest reply first) and totals. Only https media URLs
+// are kept; a reply whose parent was not collected is listed as a thread.
+function commentThreads(items) {
+    const https = url => typeof url === 'string' && /^https:\/\//.test(url) ? url : null;
+    const comments = latestById(items.filter(isComment)).map(item => {
+        const c = toApifyComment(item);
+        return {id: c.cid, text: c.text, time: c.createTime, likes: Number(c.diggCount) || 0,
+            replyTotal: Number(c.replyCommentTotal) || 0, user: c.uniqueId, parent: c.repliesToId,
+            likedByAuthor: Boolean(c.likedByAuthor), pinned: c.pinnedByAuthor,
+            gif: c.sticker && https(c.sticker.animatedUrl || c.sticker.url),
+            images: c.images.map(image => https(image.thumbnailUrl || image.url)).filter(Boolean), replies: []};
+    });
+    const byId = new Map(comments.map(comment => [comment.id, comment]));
+    const threads = [];
+    for (const comment of comments) {
+        const parent = comment.parent && byId.get(comment.parent);
+        if (parent) parent.replies.push(comment); else threads.push(comment);
+    }
+    for (const thread of threads) thread.replies.sort((a, b) => (a.time || 0) - (b.time || 0));
+    const times = comments.map(comment => comment.time).filter(time => time != null);
+    return {threads, stats: {
+        comments: comments.length, replies: comments.length - threads.length,
+        commenters: new Set(comments.map(comment => comment.user).filter(Boolean)).size,
+        gifs: comments.filter(comment => comment.gif).length, photos: comments.filter(comment => comment.images.length).length,
+        // reduce, not Math.min(...times): a spread of 60,000 arguments can overflow.
+        first: times.length ? times.reduce((a, b) => Math.min(a, b)) : null, last: times.length ? times.reduce((a, b) => Math.max(a, b)) : null}};
+}
+
 function formatDuration(ms) {
     const seconds = Math.max(0, Math.round(ms / 1000));
     const minutes = Math.floor(seconds / 60);

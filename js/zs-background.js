@@ -342,6 +342,16 @@ window.zeeschuimer = {
         }
         return cards;
     },
+    // The comment viewer's data for one video (see commentThreads in
+    // exports.js), with its card when the video itself was captured.
+    async video_comments(videoId) {
+        await this.ready;
+        const id = String(videoId);
+        const [comments, videos] = await Promise.all([db.items.where('data.aweme_id').equals(id).toArray(),
+            db.items.where('item_id').equals(id).filter(row => row.source_platform === 'tiktok.com' && !isComment(row)).toArray()]);
+        const video = latestById(videos)[0];
+        return {video: video ? videoCard(video) : null, ...commentThreads(comments)};
+    },
     // Live numbers for the dashboard's cards: comments stored (one row per
     // comment since 2.14; a count per video is an index count, ~ms), the
     // newest capture's download status, and the state in the current run.

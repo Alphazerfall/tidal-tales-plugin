@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tidal Tales Comments · Comments</title>
+    <link rel="stylesheet" href="dashboard.css">
+</head>
+<body class="reader">
+    <header>
+        <img src="../images/logo-comments-48.png" width="32" height="32" alt="">
+        <h1>Tidal Tales <span class="edition">Comments</span></h1>
+        <a id="back" href="dashboard.html" class="muted">← Dashboard</a>
+    </header>
+
+    <section class="panel video">
+        <a id="video-link" class="thumb" target="_blank" rel="noopener" aria-label="Open on TikTok"><img id="video-cover" alt=""></a>
+        <div>
+            <p id="video-who" class="muted"></p>
+            <p id="video-desc"></p>
+            <p id="stats" class="line"></p>
+        </div>
+    </section>
+
+    <div class="toolbar">
+        <input id="filter" type="search" placeholder="Search text or @user" spellcheck="false" aria-label="Search comments">
+        <label>Sort <select id="sort">
+            <option value="likes">Most likes</option>
+            <option value="replies">Most replies</option>
+            <option value="newest">Newest</option>
+            <option value="oldest">Oldest</option>
+        </select></label>
+        <label><input id="media-only" type="checkbox"> Only with GIF or photo</label>
+        <span id="shown" class="muted"></span>
+    </div>
+    <p id="message" class="muted empty" role="status" aria-live="polite">Loading comments…</p>
+    <div id="list"></div>
+    <button id="more" class="quiet" hidden>Show more</button>
+
+    <script src="../js/exports.js"></script>
+    <script src="comments.js"></script>
+</body>
+</html>

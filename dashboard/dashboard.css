@@ -51,3 +51,19 @@ progress { display: block; width: 100%; height: 8px; accent-color: #b8561a; }
 .state.failed, .state.skipped { background: #fff4e7; color: #82531b; }
 .empty { text-align: center; padding: 40px 0; }
 a { color: #557481; }
+.open-comments { display: inline-block; margin-top: 2px; }
+/* The comment viewer (comments.html). */
+.reader { max-width: 900px; }
+.reader header a { margin-left: auto; }
+.video { display: grid; grid-template-columns: 96px 1fr; gap: 14px; margin-bottom: 16px; }
+.video p { margin: 0 0 6px; }
+#filter { flex: 1; min-width: 200px; }
+.comment { background: #fff; border: 1px solid #e1e8eb; border-radius: 8px; padding: 8px 12px; margin-bottom: 8px; }
+.comment p { margin: 0 0 4px; }
+.comment .by { font-size: 12px; color: #657580; font-variant-numeric: tabular-nums; }
+.comment .by strong { color: #213744; }
+.comment .text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.comment.reply { border: 0; border-left: 3px solid #e1e8eb; border-radius: 0; margin: 6px 0 0 4px; padding: 2px 0 2px 10px; }
+.media-image { display: block; max-width: 200px; max-height: 200px; margin: 4px 0; border-radius: 6px; }
+details summary { cursor: pointer; font-size: 12px; color: #557481; margin-top: 4px; }
+#more { display: block; margin: 12px auto; }

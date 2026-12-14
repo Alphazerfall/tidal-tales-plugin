@@ -105,6 +105,7 @@ function cardElement(card) {
         elements.set(card.id, element);
     }
     element.querySelector('.thumb').href = card.url;
+    element.querySelector('.open-comments').href = `comments.html?video=${encodeURIComponent(card.id)}`;
     const image = element.querySelector('img');
     if (card.cover && image.dataset.cover !== card.cover) { image.dataset.cover = card.cover; image.src = card.cover; }
     element.querySelector('.who').textContent = `@${card.author || '?'}${card.postedAt ? ` · ${card.postedAt.slice(0, 10)}` : ''}`;
@@ -137,6 +138,7 @@ function renderProgress({comments, media, run}) {
         const bar = element.querySelector('progress');
         bar.hidden = !(got && card.comments);
         if (!bar.hidden) bar.value = Math.min(1, got / card.comments);
+        element.querySelector('.open-comments').hidden = !got;
         element.querySelector('.collected').textContent = got
             ? `${full(got)}${card.comments ? ` of ~${full(card.comments)}` : ''} comments collected` : 'No comments collected yet';
         const [label, tone] = MEDIA[media[card.id]] || ['Metadata only', 'none'];

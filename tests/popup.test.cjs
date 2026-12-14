@@ -16,7 +16,7 @@ function loadPopup(overrides = {}) {
         ...overrides
     };
     vm.createContext(context);
-    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, mediaSummary, seminarComments, hashtagCandidates, batchSummary};`, context);
+    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, mediaSummary, seminarComments, hashtagCandidates, batchSummary, commentThreads};`, context);
     return context.popupExports;
 }
 
@@ -137,6 +137,20 @@ test('exports TikTok stickers from cmt_sticker_struct', () => {
     }}});
     assert.deepEqual(JSON.parse(JSON.stringify(comment.sticker)),
         {id:'9', url:'https://cdn.test/s.png', animatedUrl:'https://cdn.test/s.gif', width:150, height:144});
+});
+
+test('comment viewer threads replies under their parent and keeps only https media', () => {
+    const {commentThreads} = loadPopup();
+    const row = (cid, extra) => ({item_id: cid, source_platform: 'tiktok.com', timestamp_collected: 1,
+        data: {_tt_type: 'comment', cid, aweme_id: '700', text: `t${cid}`, user: {unique_id: `u${cid}`}, ...extra}});
+    const gif = {animated_url: {high_resolution_url: {url_list: ['https://cdn.test/a.gif']}}};
+    const {threads, stats} = JSON.parse(JSON.stringify(commentThreads([
+        row('1', {create_time: 10, digg_count: 5}), row('2', {reply_id: '1', create_time: 30}), row('3', {reply_id: '1', create_time: 20, cmt_sticker_struct: gif}),
+        row('4', {reply_id: '99', create_time: 40, image_list: [{origin_url: {url_list: ['javascript:alert(1)']}}]})])));
+    assert.deepEqual(threads.map(thread => [thread.id, thread.replies.map(reply => reply.id)]), [['1', ['3', '2']], ['4', []]]);
+    assert.equal(threads[0].replies[0].gif, 'https://cdn.test/a.gif');
+    assert.deepEqual(threads[1].images, []);
+    assert.deepEqual(stats, {comments: 4, replies: 2, commenters: 4, gifs: 1, photos: 0, first: 10, last: 40});
 });
 
 test('loader summary reports progress, rate, and remaining time', () => {
