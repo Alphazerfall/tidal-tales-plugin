@@ -247,6 +247,9 @@ function loaderSummary(status) {
     if (status.pass === 2) counts += ' · second pass';
     let rate = `${formatDuration(elapsed)} · ${number(Math.round(perMinute))}/min · ${number(status.requests)} requests`;
     if (status.retries) rate += ` · ${number(status.retries)} retries`;
+    // Re-reading the list from the top: mostly comments it already has.
+    if (status.pass === 2 && status.state === 'running') return {headline, counts, fraction,
+        rate: `${rate} · second pass: re-reading the list for comments the first pass missed`};
     if (status.state === 'running' && status.total > loaded && perMinute > 0) {
         rate += ` · ~${formatDuration((status.total - loaded) / perMinute * 60000)} left`;
     }

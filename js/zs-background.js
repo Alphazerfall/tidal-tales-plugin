@@ -21,6 +21,14 @@ db.version(4).stores({
     items: '++id, item_id, nav_index, source_platform, download_status, data._tt_type, data.aweme_id, [candidate_hashtag+item_id], [data.aweme_id+item_id], [download_status+item_id]'
 }).upgrade(tx => dedupeComments(tx.table('items')));
 
+// 2.16: drops [data.aweme_id+item_id]. Walking its keys to count comments
+// per video took 15 s with 36k comments (measured), and the dashboard did
+// that every 3 s, which held up the loader's writes. With one row per
+// comment, the data.aweme_id index counts them exactly.
+db.version(5).stores({
+    items: '++id, item_id, nav_index, source_platform, download_status, data._tt_type, data.aweme_id, [candidate_hashtag+item_id], [download_status+item_id]'
+});
+
 // Deletes all but the newest row of each comment; returns how many went.
 async function dedupeComments(items) {
     const newest = new Map();
@@ -334,17 +342,15 @@ window.zeeschuimer = {
         }
         return cards;
     },
-    // Live numbers for the dashboard's cards: unique comments stored, the
+    // Live numbers for the dashboard's cards: comments stored (one row per
+    // comment since 2.14; a count per video is an index count, ~ms), the
     // newest capture's download status, and the state in the current run.
     async dashboard_progress(ids) {
         await this.ready;
         const wanted = new Set(ids.map(String));
         const comments = {}, media = {}, run = {};
-        // ponytail: reads every comment's index key on each poll; fine for
-        // ~1e5 comments, query per-video key ranges if it gets slow.
-        for (const [videoId] of await db.items.orderBy('[data.aweme_id+item_id]').uniqueKeys()) {
-            if (wanted.has(videoId)) comments[videoId] = (comments[videoId] || 0) + 1;
-        }
+        const counts = await Promise.all([...wanted].map(id => db.items.where('data.aweme_id').equals(id).count()));
+        [...wanted].forEach((id, index) => { if (counts[index]) comments[id] = counts[index]; });
         const captured = await db.items.where('item_id').anyOf([...wanted])
             .filter(row => row.source_platform === 'tiktok.com' && row.download_status !== 'not_applicable').toArray();
         for (const row of latestById(captured)) media[row.item_id] = row.download_status;

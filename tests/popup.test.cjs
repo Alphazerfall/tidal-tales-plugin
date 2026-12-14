@@ -212,6 +212,13 @@ test('time left uses the loader\'s recent pace, not the average since the start'
     assert.equal(summary.rate, '10 min 0 s · 200/min · 500 requests · ~20 min 0 s left');
 });
 
+test('the second pass says what it does instead of a time left', () => {
+    const {loaderSummary} = loadPopup();
+    const summary = loaderSummary({state:'running', mode:'api', pass:2, comments:28443, replies:5968, total:62100,
+        requests:2255, startedAt:0, now:2040000, recentPerMinute:0});
+    assert.equal(summary.rate, '34 min 0 s · 0/min · 2,255 requests · second pass: re-reading the list for comments the first pass missed');
+});
+
 test('batch summary shows progress, pace, and waiting time', () => {
     const {batchSummary} = loadPopup();
     assert.equal(batchSummary(null), null);

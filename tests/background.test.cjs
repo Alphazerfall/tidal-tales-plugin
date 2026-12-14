@@ -522,15 +522,15 @@ test('a batch video runs as long as it progresses and stops when it stalls',asyn
     } finally { ContextDate.now=realNow; }
 });
 
-test('dashboard lists a hashtag\'s videos and counts each video\'s unique comments',async()=>{
+test('dashboard lists a hashtag\'s videos and counts each video\'s comments',async()=>{
     const {zs,tables}=harness();await zs.ready;
     const row=(item_id,extra)=>tables.items.rows.push({id:tables.items.rows.length+1,item_id,source_platform:'tiktok.com',timestamp_collected:1,...extra});
     const video=(id,extra={})=>row(id,{data:{id,_tt_type:'video',desc:'d'+id,author:{uniqueId:'a'},stats:{commentCount:10},
         video:{cover:id==='2'?'javascript:x':'https://p16.example/c.jpg'}},download_status:'not_applicable',candidate_hashtag:'afd',...extra});
     video('1');video('2');video('3',{candidate_hashtag:'cdu'});
     row('1',{data:{id:'1',_tt_type:'video',author:{uniqueId:'a'}},download_status:'complete'});
-    // c1 was stored twice (a re-run); c2 belongs to video 2.
-    for(const [cid,aweme_id] of [['c1','1'],['c1','1'],['c3','1'],['c2','2']]) row(cid,{data:{_tt_type:'comment',aweme_id,cid},download_status:'not_applicable'});
+    // One row per comment (since 2.14); c2 belongs to video 2.
+    for(const [cid,aweme_id] of [['c1','1'],['c3','1'],['c2','2']]) row(cid,{data:{_tt_type:'comment',aweme_id,cid},download_status:'not_applicable'});
     assert.deepEqual(JSON.parse(JSON.stringify(await zs.dashboard_hashtags())),[{tag:'afd',videos:2},{tag:'cdu',videos:1}]);
     const cards=JSON.parse(JSON.stringify(await zs.dashboard_videos({tag:'afd'})));
     assert.deepEqual(cards.map(card=>[card.id,card.author,card.comments,card.cover,card.url]),[
