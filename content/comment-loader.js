@@ -206,7 +206,11 @@
                 }
                 if (status.comments >= options.max) return 'Reached the comment limit.';
                 const next = Number(page.cursor);
-                if (!page.has_more || !(next > cursor)) return null;
+                // TikTok sometimes sends has_more 0 mid-list (probed: a
+                // 62k-comment video "ended" at cursor 300, and the pages after
+                // it held new comments up to cursor ~61,000), so the list ends
+                // only at a page without comments.
+                if (!(next > cursor) || (!page.has_more && !comments.length)) return null;
                 cursor = next;
                 await env.sleep(env.apiDelay());
                 const reason = interrupted(startPath);

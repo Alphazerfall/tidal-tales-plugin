@@ -44,7 +44,7 @@ function videoPage(item) {
 // `replies` replies. The video detail announces `announced` comments (by
 // default exactly what exists). `firstWalkStopsAt` ends the first walk of the
 // top-level list early, as TikTok sometimes does.
-function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, announced, firstWalkStopsAt = Infinity} = {}) {
+function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, announced, firstWalkStopsAt = Infinity, falseEndAt = null} = {}) {
     const env = fakeEnv();
     const count = announced !== undefined ? announced : total + Math.ceil(total / 3) * replies;
     env.videoId = () => '700';
@@ -66,7 +66,7 @@ function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, 
         if (cursor === 0) walks++;
         const end = walks === 1 ? Math.min(total, firstWalkStopsAt) : total;
         const n = Math.max(0, Math.min(pageSize, end - cursor));
-        return page(path, {status_code: 0, total: count, cursor: cursor + n, has_more: cursor + n < end ? 1 : 0,
+        return page(path, {status_code: 0, total: count, cursor: cursor + n, has_more: cursor + n < end && cursor !== falseEndAt ? 1 : 0,
             comments: Array.from({length: n}, (_, i) => ({cid: String(cursor + i), reply_comment_total: (cursor + i) % 3 ? 0 : replies}))});
     };
     return env;
@@ -135,7 +135,8 @@ test('API mode pages through comments and replies until has_more ends', async ()
     // 40 of the 120 comments have 60 replies each, fetched in pages of 50.
     assert.equal(status.replies, 40 * 60);
     const top = env.requests.filter(([path]) => !path.endsWith('/reply/'));
-    assert.deepEqual(top.map(([, params]) => params.cursor), [0, 50, 100]);
+    // The last request confirms the end: a page without comments.
+    assert.deepEqual(top.map(([, params]) => params.cursor), [0, 50, 100, 120]);
     assert.equal(env.rounds, 0);
     // Every page, including the video's own page, is stored; "saved" counts the video too.
     assert.deepEqual([status.saved, status.total, status.requests, status.retries], [120 + 40 * 60 + 1, 120 + 40 * 60, env.requests.length + 1, 0]);
@@ -238,6 +239,14 @@ test('hashtag job scrolls the tag page and honours the video limit', async () =>
     assert.deepEqual([status.mode, status.videos, status.message], ['scroll', 60, 'Reached the video limit.']);
 });
 
+test('a has_more of 0 on a page with comments does not end the list', async () => {
+    const env = apiEnv({total: 200, falseEndAt: 100});
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    const status = await settle(loader);
+    assert.deepEqual([status.comments, status.pass, status.message], [200, undefined, 'All comments loaded.']);
+});
+
 test('a short first pass triggers a second pass that fills the gap', async () => {
     const env = apiEnv({total: 120, replies: 0, firstWalkStopsAt: 100});
     const loader = factory()(env);
@@ -245,7 +254,7 @@ test('a short first pass triggers a second pass that fills the gap', async () =>
     const status = await settle(loader);
     assert.deepEqual([status.comments, status.total, status.pass, status.message], [120, 120, 2, 'All comments loaded.']);
     // The second walk starts from the top again; already-seen comments are not double-counted.
-    assert.deepEqual(env.requests.map(([, params]) => params.cursor), [0, 50, 0, 50, 100]);
+    assert.deepEqual(env.requests.map(([, params]) => params.cursor), [0, 50, 100, 0, 50, 100, 120]);
 });
 
 test('a persistent gap is reported as coverage, and limits skip the second pass', async () => {
@@ -260,7 +269,7 @@ test('a persistent gap is reported as coverage, and limits skip the second pass'
     const second = factory()(limited);
     second.command({action: 'start', options: {max: 1000}});
     await settle(second);
-    assert.equal(limited.requests.length, 2);
+    assert.equal(limited.requests.length, 3);
 });
 
 test('the comment target falls back to the page when the detail request fails', async () => {
@@ -302,7 +311,7 @@ test('a temporary refusal mid-run is waited out at the same position', async () 
     loader.command({action: 'start', options: {includeReplies: false}});
     const status = await settle(loader);
     assert.deepEqual([status.comments, status.retries, status.message], [200, 3, 'All comments loaded.']);
-    assert.deepEqual(env.requests.map(([, params]) => params.cursor), [0, 50, 100, 150]);
+    assert.deepEqual(env.requests.map(([, params]) => params.cursor), [0, 50, 100, 150, 200]);
 });
 
 test('Stop works during a long retry wait', async () => {
