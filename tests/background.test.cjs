@@ -339,15 +339,18 @@ test('job details: time left from TikTok\'s comment counts, speeds, and the job\
     const {id}=await zs.job_create({source:'links',text:'1\n2\n3\n4'});
     zs.batch.state='paused';
     const items=zs.batch.items;
-    // Two videos done: TikTok counted 100 comments each, 10 s each, 10 requests each.
-    for(const item of items.slice(0,2))Object.assign(item,{state:'done',startedAt:1000,endedAt:11000,total:100,comments:80,replies:10,requests:10,mediaAt:1});
+    // Two videos done: a small one (TikTok counts 100) in 10 s and a big one
+    // (1,000) in 46 s, so 6 s per video plus 40 ms per comment.
+    Object.assign(items[0],{state:'done',startedAt:1000,endedAt:11000,total:100,comments:80,replies:10,requests:10,mediaAt:1});
+    Object.assign(items[1],{state:'done',startedAt:1000,endedAt:47000,total:1000,comments:800,replies:100,requests:50,mediaAt:1});
     items[2].expected=200;items[3].expected=100;items[2].mediaAt=2;
     const status=zs.batch_status();
-    // 200 counted in 20 s of work, three videos at a time: 0.03 per ms; 300 left: 10 s.
-    assert.equal(Math.round(status.commentPass.etaMs),10000);
-    assert.equal(status.commentPass.requestsPerSecond,3);
-    assert.equal(Math.round(status.commentPass.perMinute),1620);
-    assert.equal(status.expectedAll,500);
+    // Left: 2 × 6 s + 300 × 40 ms = 24 s of work, three videos at a time: 8 s.
+    assert.equal(Math.round(status.commentPass.etaMs),8000);
+    // 60 requests in 56 s of work at three at a time.
+    assert.equal(status.commentPass.requestsPerSecond.toFixed(2),(60/(56/3)).toFixed(2));
+    assert.equal(Math.round(status.commentPass.perMinute),Math.round(990/(56000/3)*60000));
+    assert.equal(status.expectedAll,1400);
     context.browser.downloads={search:async()=>[
         {filename:'C:\\Users\\x\\Downloads\\tidaltales-comments\\tiktok\\a\\1.mp4',fileSize:5000000},
         {filename:'C:/x/tidaltales-comments/tiktok/a/1_cover.jpg',fileSize:30000},

@@ -18,6 +18,21 @@
  * database, so a browser restart pauses a job instead of losing it.
  * `batch` is the job the engine is working on. Nothing leaves the browser.
  */
+// Least squares fit of ms = fixed + perComment × count over [count, ms]
+// pairs, both kept at 0 or more; null without two videos to go by.
+function timeModel(points) {
+    if (points.length < 2) return null;
+    const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length;
+    const x = mean(points.map(([count]) => count)), y = mean(points.map(([, ms]) => ms));
+    const spread = points.reduce((sum, [count]) => sum + (count - x) ** 2, 0);
+    let perComment = spread ? points.reduce((sum, [count, ms]) => sum + (count - x) * (ms - y), 0) / spread : 0;
+    perComment = Math.max(0, perComment);
+    let fixed = y - perComment * x;
+    // A negative intercept means the counts explain everything.
+    if (fixed < 0) { fixed = 0; perComment = y / (x || 1); }
+    return {fixed, perComment};
+}
+
 Object.assign(zeeschuimer, {
     batch: null,
     jobs: [],
@@ -708,15 +723,22 @@ Object.assign(zeeschuimer, {
         const firstRate = firstSpan ? (saved.length - 1) / firstSpan : null; // videos per ms
         const firstLeft = batch.items.filter(item => item.state === 'pending' && !item.mediaAt).length;
         // Comment pass: rates over the time the finished videos took, times
-        // the videos loading side by side. Time left: TikTok's comment counts
-        // (from the metadata) of the videos left, at the pace TikTok's count
-        // was worked through so far; video sizes vary too much for an
-        // average per video.
+        // the videos loading side by side (requests only for videos that
+        // recorded them, from 2.28 on).
         const timed = batch.items.filter(item => item.endedAt && item.startedAt);
         const busyMs = sum(timed, item => item.endedAt - item.startedAt) / parallel;
-        const counted = timed.filter(item => item.total);
-        const countRate = counted.length ? sum(counted, item => item.total) / (sum(counted, item => item.endedAt - item.startedAt) / parallel) : null;
-        const countLeft = sum(batch.items.filter(item => ['pending', 'running'].includes(item.state)), item => item.expected) - sum(live, counts => counts.comments + counts.replies);
+        const requested = timed.filter(item => item.requests != null);
+        const requestMs = sum(requested, item => item.endedAt - item.startedAt) / parallel;
+        // Time left: a video takes a fixed time plus a time per comment
+        // TikTok counts, fitted to the videos done (TikTok lists big videos
+        // first, so comments alone underestimate many small ones), applied to
+        // the counts the metadata gives for the videos left.
+        const fit = timeModel(timed.filter(item => item.total != null).map(item => [item.total, item.endedAt - item.startedAt]));
+        const loadedNow = new Map(running.map(item => [item, this.batch_live.get(item.videoId)]));
+        const workLeft = fit && sum(batch.items.filter(item => ['pending', 'running'].includes(item.state)), item => {
+            const counts = loadedNow.get(item);
+            return fit.fixed * (counts ? 0.5 : 1) + fit.perComment * Math.max(0, (item.expected || 0) - (counts ? counts.comments + counts.replies : 0));
+        });
         const message = [batch.message, batch.saveError].filter(Boolean).join(' ');
         const handled = batch.items.filter(item => item.endedAt);
         return {id: batch.id, name: batch.name, type: batch.type, state: batch.state, message, total: batch.items.length,
@@ -733,8 +755,8 @@ Object.assign(zeeschuimer, {
                 perMinute: firstRate && firstRate * 60000, etaMs: firstRate && firstLeft ? firstLeft / firstRate : null},
             commentPass: {requests: sum(batch.items, item => item.requests) + sum(live, counts => counts.requests),
                 perMinute: busyMs ? sum(timed, item => (item.comments || 0) + (item.replies || 0)) / busyMs * 60000 : null,
-                requestsPerSecond: busyMs ? sum(timed, item => item.requests) / busyMs * 1000 : null,
-                etaMs: countRate && countLeft > 0 ? countLeft / countRate : null},
+                requestsPerSecond: requestMs ? sum(requested, item => item.requests) / requestMs * 1000 : null,
+                etaMs: workLeft ? workLeft / parallel : null},
             // 'media' while the first pass saves the videos, then 'comments'.
             phase: batch.mediaDone ? 'comments' : 'media',
             media: batch.items.filter(item => item.mediaAt).length,
