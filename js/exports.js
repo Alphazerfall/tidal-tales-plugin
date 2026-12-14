@@ -351,6 +351,28 @@ function commentThreads(items) {
         first: times.length ? times.reduce((a, b) => Math.min(a, b)) : null, last: times.length ? times.reduce((a, b) => Math.max(a, b)) : null}};
 }
 
+// The comment viewer's timeline: comments per UTC hour (spans up to three
+// days), day (up to 120 days) or 7-day block, with empty buckets kept so
+// quiet stretches show as gaps.
+function commentTimeline(times) {
+    const valid = times.filter(Number.isFinite);
+    if (!valid.length) return {unit: null, buckets: []};
+    const first = valid.reduce((a, b) => Math.min(a, b)), last = valid.reduce((a, b) => Math.max(a, b));
+    const span = last - first;
+    const unit = span <= 3 * 86400 ? 3600 : span <= 120 * 86400 ? 86400 : 7 * 86400;
+    const start = Math.floor(first / unit) * unit;
+    const counts = new Array(Math.floor((last - start) / unit) + 1).fill(0);
+    for (const time of valid) counts[Math.floor((time - start) / unit)]++;
+    return {unit, buckets: counts.map((count, index) => ({start: start + index * unit, count}))};
+}
+
+// The most active commenters, by comments and replies written.
+function topCommenters(comments, limit = 10) {
+    const counts = new Map();
+    for (const {user} of comments) if (user) counts.set(user, (counts.get(user) || 0) + 1);
+    return [...counts].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, limit).map(([user, count]) => ({user, count}));
+}
+
 function formatDuration(ms) {
     const seconds = Math.max(0, Math.round(ms / 1000));
     const minutes = Math.floor(seconds / 60);

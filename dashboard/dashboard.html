@@ -10,7 +10,7 @@
     <header>
         <img src="../images/logo-comments-48.png" width="32" height="32" alt="">
         <h1>Tidal Tales <span class="edition">Comments</span></h1>
-        <p id="totals" class="muted"></p>
+        <div id="totals" class="tiles" aria-label="Collection totals"></div>
     </header>
     <p id="capture-hint" class="notice warn" hidden></p>
     <div id="message" class="notice" role="status" aria-live="polite" hidden></div>
@@ -50,27 +50,34 @@
             <span id="shown" class="muted"></span>
             <span class="spacer"></span>
             <button id="select-all" class="quiet">Select all shown</button>
-            <button id="select-none" class="quiet">Clear selection</button>
-            <input id="run-name" type="text" spellcheck="false" placeholder="Run name, e.g. afd-dez-2026" aria-label="Run name, also its folder name in Downloads">
-            <button id="run-start" class="primary" disabled>Collect comments of 0 videos</button>
         </div>
         <div id="grid" class="grid"></div>
         <p id="empty" class="muted empty" hidden>No videos here yet. Find videos by hashtag above, or open TikTok videos while capture is on.</p>
     </section>
 
+    <div id="selection-bar" class="selection-bar" role="region" aria-label="Selected videos" hidden>
+        <strong id="selected-count"></strong>
+        <button id="select-none" class="quiet">Clear</button>
+        <span class="spacer"></span>
+        <input id="run-name" type="text" spellcheck="false" placeholder="Run name, e.g. afd-dez-2026" aria-label="Run name, also its folder name in Downloads">
+        <button id="run-start" class="primary" disabled>Collect comments</button>
+    </div>
+
     <template id="card-template">
         <article class="card">
             <a class="thumb" target="_blank" rel="noopener" aria-label="Open on TikTok"><img loading="lazy" alt=""></a>
             <label class="pick"><input type="checkbox"> Select</label>
+            <p class="state" hidden></p>
             <div class="meta">
                 <p class="who"></p>
                 <p class="desc"></p>
                 <p class="stats"></p>
-                <progress max="1" hidden></progress>
-                <p class="collected"></p>
-                <p class="media"></p>
-                <p class="state" hidden></p>
-                <a class="open-comments" target="_blank" hidden>Read comments</a>
+                <div class="progress">
+                    <p class="collected"></p>
+                    <progress max="1" hidden></progress>
+                    <p class="media"></p>
+                </div>
+                <a class="open-comments" target="_blank" hidden>Read comments →</a>
             </div>
         </article>
     </template>

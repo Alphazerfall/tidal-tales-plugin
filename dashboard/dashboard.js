@@ -7,6 +7,7 @@ const $ = id => document.getElementById(id);
 const bg = () => browser.extension.getBackgroundPage().zeeschuimer;
 const full = value => new Intl.NumberFormat().format(Number(value) || 0);
 const compact = value => value == null ? '–' : new Intl.NumberFormat(undefined, {notation: 'compact'}).format(value);
+const plural = (count, one, many = `${one}s`) => `${full(count)} ${count === 1 ? one : many}`;
 
 let view = null;            // 'tag:<name>', 'run' or 'all'
 let cards = [];             // videoCard() objects of the view
@@ -82,7 +83,8 @@ function renderRun() {
 
 function renderSelection() {
     const count = selected.size;
-    $('run-start').textContent = `Collect comments of ${full(count)} video${count === 1 ? '' : 's'}`;
+    $('selection-bar').hidden = !count;
+    $('selected-count').textContent = `${plural(count, 'video')} selected`;
     $('run-start').disabled = busy || !count || Boolean(batchStatus && batchStatus.state === 'running');
     $('run-start').title = batchStatus && batchStatus.state === 'running' ? 'Pause the running run first.' : '';
     for (const [id, element] of elements) {
@@ -112,7 +114,7 @@ function cardElement(card) {
     const desc = element.querySelector('.desc');
     desc.textContent = card.desc || card.id;
     desc.title = card.desc;
-    element.querySelector('.stats').textContent = `${compact(card.plays)} views · ${compact(card.comments)} comments`;
+    element.querySelector('.stats').textContent = `${compact(card.plays)} views · ${compact(card.comments)} comments on TikTok`;
     return element;
 }
 
@@ -123,7 +125,7 @@ function renderCards() {
     const sorted = [...cards].sort((a, b) => key(a) < key(b) ? 1 : key(a) > key(b) ? -1 : 0);
     $('grid').replaceChildren(...sorted.map(cardElement));
     $('empty').hidden = cards.length > 0;
-    $('shown').textContent = `${full(cards.length)} videos`;
+    $('shown').textContent = plural(cards.length, 'video');
     renderSelection();
 }
 
@@ -140,7 +142,7 @@ function renderProgress({comments, media, run}) {
         if (!bar.hidden) bar.value = Math.min(1, got / card.comments);
         element.querySelector('.open-comments').hidden = !got;
         element.querySelector('.collected').textContent = got
-            ? `${full(got)}${card.comments ? ` of ~${full(card.comments)}` : ''} comments collected` : 'No comments collected yet';
+            ? `${full(got)} collected${card.comments ? ` · ${Math.min(100, Math.round(100 * got / card.comments))}%` : ''}` : 'No comments collected yet';
         const [label, tone] = MEDIA[media[card.id]] || ['Metadata only', 'none'];
         const line = element.querySelector('.media');
         line.textContent = label;
@@ -157,7 +159,19 @@ function renderProgress({comments, media, run}) {
 }
 
 function renderHeader(stats) {
-    $('totals').textContent = `${full(stats.media)} videos · ${full(stats.comments)} comments · ${full(stats.candidates)} hashtag candidates`;
+    const tiles = [['Videos', stats.media], ['Comments', stats.comments], ['Hashtag candidates', stats.candidates]];
+    $('totals').replaceChildren(...tiles.map(([label, value]) => {
+        const tile = document.createElement('div');
+        tile.className = 'tile';
+        const name = document.createElement('span');
+        name.className = 'tile-label';
+        name.textContent = label;
+        const number = document.createElement('span');
+        number.className = 'tile-value';
+        number.textContent = full(value);
+        tile.append(name, number);
+        return tile;
+    }));
     const settings = bg().capture_settings;
     const hint = $('capture-hint');
     hint.textContent = settings && settings.paused ? 'Capture is paused (popup header): searches and runs store nothing until you resume.' :

@@ -16,7 +16,7 @@ function loadPopup(overrides = {}) {
         ...overrides
     };
     vm.createContext(context);
-    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, mediaSummary, seminarComments, hashtagCandidates, batchSummary, commentThreads};`, context);
+    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, mediaSummary, seminarComments, hashtagCandidates, batchSummary, commentThreads, commentTimeline, topCommenters};`, context);
     return context.popupExports;
 }
 
@@ -151,6 +151,16 @@ test('comment viewer threads replies under their parent and keeps only https med
     assert.equal(threads[0].replies[0].gif, 'https://cdn.test/a.gif');
     assert.deepEqual(threads[1].images, []);
     assert.deepEqual(stats, {comments: 4, replies: 2, commenters: 4, gifs: 1, photos: 0, first: 10, last: 40});
+});
+
+test('comment timeline buckets by hour or day and keeps empty buckets; top commenters rank by count', () => {
+    const {commentTimeline, topCommenters} = loadPopup();
+    const hours = JSON.parse(JSON.stringify(commentTimeline([7200, 7300, 18000, NaN])));
+    assert.deepEqual(hours, {unit: 3600, buckets: [{start: 7200, count: 2}, {start: 10800, count: 0}, {start: 14400, count: 0}, {start: 18000, count: 1}]});
+    assert.equal(commentTimeline([0, 10 * 86400]).unit, 86400);
+    assert.deepEqual(JSON.parse(JSON.stringify(commentTimeline([]))), {unit: null, buckets: []});
+    assert.deepEqual(JSON.parse(JSON.stringify(topCommenters([{user: 'b'}, {user: 'a'}, {user: 'b'}, {user: null}, {user: 'a'}, {user: 'c'}], 2))),
+        [{user: 'a', count: 2}, {user: 'b', count: 2}]);
 });
 
 test('loader summary reports progress, rate, and remaining time', () => {

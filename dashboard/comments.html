@@ -10,7 +10,7 @@
     <header>
         <img src="../images/logo-comments-48.png" width="32" height="32" alt="">
         <h1>Tidal Tales <span class="edition">Comments</span></h1>
-        <a id="back" href="dashboard.html" class="muted">← Dashboard</a>
+        <a id="back" href="dashboard.html" class="back">← Dashboard</a>
     </header>
 
     <section class="panel video">
@@ -18,9 +18,23 @@
         <div>
             <p id="video-who" class="muted"></p>
             <p id="video-desc"></p>
-            <p id="stats" class="line"></p>
+            <div id="stats" class="tiles"></div>
         </div>
     </section>
+
+    <div id="charts" class="charts" hidden>
+        <section class="panel chart" aria-labelledby="timeline-title">
+            <h2 id="timeline-title">Comments over time</h2>
+            <p id="timeline-sub" class="muted sub"></p>
+            <div id="timeline" class="plot"></div>
+            <details class="table-view"><summary>Show as table</summary><table id="timeline-table"></table></details>
+        </section>
+        <section class="panel chart" aria-labelledby="top-title">
+            <h2 id="top-title">Most active commenters</h2>
+            <p class="muted sub">Comments and replies written. Click a name to read them.</p>
+            <ol id="top" class="top"></ol>
+        </section>
+    </div>
 
     <div class="toolbar">
         <input id="filter" type="search" placeholder="Search text or @user" spellcheck="false" aria-label="Search comments">
@@ -31,11 +45,14 @@
             <option value="oldest">Oldest</option>
         </select></label>
         <label><input id="media-only" type="checkbox"> Only with GIF or photo</label>
+        <button id="time-chip" class="chip" hidden></button>
+        <span class="spacer"></span>
         <span id="shown" class="muted"></span>
     </div>
     <p id="message" class="muted empty" role="status" aria-live="polite">Loading comments…</p>
     <div id="list"></div>
     <button id="more" class="quiet" hidden>Show more</button>
+    <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
 
     <script src="../js/exports.js"></script>
     <script src="comments.js"></script>
