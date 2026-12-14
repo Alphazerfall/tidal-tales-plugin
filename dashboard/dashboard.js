@@ -59,11 +59,13 @@ function renderViews(hashtags) {
 function renderSearch() {
     const running = Boolean(searchStatus && searchStatus.state === 'running');
     $('search-toggle').textContent = running ? 'Stop' : 'Find videos';
-    $('search-show').hidden = !running;
+    // Also after it ends: a captcha in the background tab stops the search
+    // without the user seeing it.
+    $('search-show').hidden = !searchStatus;
     if (!searchStatus) return;
-    const found = `${full(searchStatus.videos)} videos listed for #${searchStatus.tag}`;
-    $('search-status').textContent = [searchStatus.state === 'idle' ? '' : found, searchStatus.message, searchStatus.lastError]
-        .filter(Boolean).join(' · ');
+    // The videos found are the hashtag's count in "Show"; the loader counts
+    // cards drawn on the page, which a captcha hides.
+    $('search-status').textContent = [`#${searchStatus.tag}:`, searchStatus.message, searchStatus.lastError].filter(Boolean).join(' ');
 }
 
 function renderRun() {
@@ -197,7 +199,7 @@ function toggleSearch(event) {
         }
         await bg().search_start($('search-tag').value, $('search-max').value);
         view = `tag:${bg().search.tag}`;
-        return 'Searching. Keep Firefox open; you can work in other tabs.';
+        return '';
     });
 }
 
