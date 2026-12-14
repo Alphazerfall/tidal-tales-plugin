@@ -131,10 +131,12 @@ test('comment export keeps the latest observation, links replies, and tolerates 
 test('exports TikTok stickers from cmt_sticker_struct', () => {
     const {toApifyComment} = loadPopup();
     const comment = toApifyComment({data:{_tt_type:'comment', cid:'1', text:'', cmt_sticker_struct:{
-        id:9, static_url:{url_list:['https://cdn.test/s.png']}, animated_url:{url_list:['https://cdn.test/s.gif']}
+        id:'9', sticker_type:14,
+        static_url:{high_resolution_url:{url_list:['https://cdn.test/s.png'], width:150, height:144}},
+        animated_url:{high_resolution_url:{url_list:['https://cdn.test/s.gif'], width:150, height:144}}
     }}});
     assert.deepEqual(JSON.parse(JSON.stringify(comment.sticker)),
-        {id:'9', url:'https://cdn.test/s.png', animatedUrl:'https://cdn.test/s.gif', width:null, height:null});
+        {id:'9', url:'https://cdn.test/s.png', animatedUrl:'https://cdn.test/s.gif', width:150, height:144});
 });
 
 test('loader summary reports progress, rate, and remaining time', () => {

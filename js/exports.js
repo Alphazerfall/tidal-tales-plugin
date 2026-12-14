@@ -205,6 +205,10 @@ function toApifyComment(item, videoAuthors = {}) {
     // TikTok's web API names the sticker field cmt_sticker_struct.
     const stickerSource = c.cmt_sticker_struct || c.sticker;
     const sticker = stickerSource && typeof stickerSource === 'object' ? stickerSource : null;
+    // Each sticker URL field holds high/mid/low_resolution_url entries, each
+    // with url_list, width and height (GIFs have sticker_type 14).
+    const resolution = value => value && (value.high_resolution_url || value.mid_resolution_url || value.low_resolution_url) || value;
+    const stickerStatic = sticker && resolution(sticker.static_url);
     const createTime = c.create_time != null && Number.isFinite(Number(c.create_time)) ? Number(c.create_time) : null;
     return {
         cid: asText(c.cid),
@@ -226,8 +230,10 @@ function toApifyComment(item, videoAuthors = {}) {
             width: image.origin_url && image.origin_url.width || null, height: image.origin_url && image.origin_url.height || null
         })),
         sticker: sticker && {
-            id: sticker.id != null ? asText(sticker.id) : null, url: firstUrl(sticker.static_url),
-            animatedUrl: firstUrl(sticker.animated_url || sticker.animate_url), width: sticker.width || null, height: sticker.height || null
+            id: sticker.id != null ? asText(sticker.id) : null, url: firstUrl(stickerStatic),
+            animatedUrl: firstUrl(resolution(sticker.animated_url || sticker.animate_url)),
+            width: sticker.width || stickerStatic && stickerStatic.width || null,
+            height: sticker.height || stickerStatic && stickerStatic.height || null
         },
         videoWebUrl,
         submittedVideoUrl: item.source_platform_url || null,
