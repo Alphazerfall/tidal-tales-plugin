@@ -44,7 +44,7 @@ function videoPage(item) {
 // `replies` replies. The video detail announces `announced` comments (by
 // default exactly what exists). `firstWalkStopsAt` ends the first walk of the
 // top-level list early, as TikTok sometimes does.
-function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, announced, firstWalkStopsAt = Infinity, falseEndAt = null} = {}) {
+function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, announced, firstWalkStopsAt = Infinity, falseEndAt = null, holeAt = null} = {}) {
     const env = fakeEnv();
     const count = announced !== undefined ? announced : total + Math.ceil(total / 3) * replies;
     env.videoId = () => '700';
@@ -64,6 +64,8 @@ function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, 
                 cursor: cursor + n, has_more: cursor + n < replies ? 1 : 0});
         }
         if (cursor === 0) walks++;
+        // An empty page that claims the end, with comments after it.
+        if (cursor === holeAt) return page(path, {status_code: 0, total: count, cursor: cursor + pageSize, has_more: 0, comments: []});
         const end = walks === 1 ? Math.min(total, firstWalkStopsAt) : total;
         const n = Math.max(0, Math.min(pageSize, end - cursor));
         return page(path, {status_code: 0, total: count, cursor: cursor + n, has_more: cursor + n < end && cursor !== falseEndAt ? 1 : 0,
@@ -245,6 +247,16 @@ test('a has_more of 0 on a page with comments does not end the list', async () =
     loader.command({action: 'start'});
     const status = await settle(loader);
     assert.deepEqual([status.comments, status.pass, status.message], [200, undefined, 'All comments loaded.']);
+});
+
+test('an empty page with has_more 0 before TikTok\'s total does not end the list', async () => {
+    const env = apiEnv({total: 250, holeAt: 100});
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    const status = await settle(loader);
+    // The hole's 50 positions hold nothing; everything after it is loaded.
+    assert.equal(status.comments, 200);
+    assert.ok(env.requests.some(([, params]) => Number(params.cursor) === 200));
 });
 
 test('reply threads load three at a time while the next page loads', async () => {

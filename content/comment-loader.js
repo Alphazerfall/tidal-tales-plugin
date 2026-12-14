@@ -245,9 +245,12 @@
                 const next = Number(page.cursor);
                 // TikTok sometimes sends has_more 0 mid-list (probed: a
                 // 62k-comment video "ended" at cursor 300, and the pages after
-                // it held new comments up to cursor ~61,000), so the list ends
-                // only at a page without comments.
-                const more = !atLimit && next > cursor && Boolean(page.has_more || comments.length);
+                // it held new comments up to cursor ~61,000), and even an empty
+                // page with has_more 0 (probed: a 15.7k video, cursor 450 empty,
+                // 500 onwards full). So the list ends only at a page without
+                // comments at or past TikTok's total, the list's last position.
+                const end = Number(page.total) || status.total || 0;
+                const more = !atLimit && next > cursor && Boolean(page.has_more || comments.length || next < end);
                 // The next page loads while this page's reply threads do.
                 const nextPage = more ? env.sleep(env.apiDelay())
                     .then(() => interrupted(startPath) ? null : request(COMMENT_LIST, {aweme_id: videoId, cursor: next, count: PAGE_SIZE})) : null;
