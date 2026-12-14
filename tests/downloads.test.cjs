@@ -221,3 +221,24 @@ test('binary MIME responses remain valid media downloads', async () => {
     const result=await storage.save({source_platform:'tiktok.com',data:{id:'binary',video:{playAddr:'https://cdn.test/v'}}});
     assert.equal(result.download_status,'complete');
 });
+
+test('a job\'s text files do not wait behind queued media downloads', async () => {
+    const listeners = new Set();
+    let id = 0;
+    const api = {
+        search: async () => [],
+        // Media never finish here; text files finish at once.
+        download: async options => {
+            const next = ++id;
+            if (options.url === 'blob:test') setTimeout(() => { for (const listener of listeners) listener({ id: next, state: { current: 'complete' } }); }, 1);
+            return next;
+        },
+        onChanged: { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) }
+    };
+    const { storage } = load(api, 60000);
+    storage.save({ source_platform: 'tiktok.com', data: { id: '1', author: { uniqueId: 'a' }, video: { playAddr: 'https://cdn.test/v.mp4' } } });
+    await new Promise(resolve => setTimeout(resolve, 5));
+    const saved = await Promise.race([storage.saveText('tidaltales-comments/runs/r/report.json', '{}'),
+        new Promise(resolve => setTimeout(() => resolve('blocked'), 200))]);
+    assert.equal(saved.status, 'complete');
+});

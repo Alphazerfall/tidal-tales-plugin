@@ -5,7 +5,10 @@
     // versions can be installed and capture at the same time.
     const ROOT = "tidaltales-comments";
     const downloads = new Map();
-    let queue = Promise.resolve();
+    // Downloads run one at a time per lane. The extension's own text files
+    // (a job's report and comments) have their own lane: behind a job's
+    // hundreds of queued videos they would hold up the job itself.
+    const queues = { media: Promise.resolve(), text: Promise.resolve() };
 
     function segment(value, fallback) {
         let clean = String(value == null ? "" : value)
@@ -167,11 +170,11 @@
         }
     }
 
-    function schedule(task) {
+    function schedule(task, lane = "media") {
         // Never coalesce metadata revisions; the global queue still serializes them.
         if (task.type !== "metadata" && downloads.has(task.filename)) return downloads.get(task.filename);
-        const pending = queue.then(() => download(task), () => download(task));
-        queue = pending.catch(() => {});
+        const pending = queues[lane].then(() => download(task), () => download(task));
+        queues[lane] = pending.catch(() => {});
         if (task.type !== "metadata") {
             downloads.set(task.filename, pending);
             pending.finally(() => downloads.delete(task.filename));
@@ -180,7 +183,7 @@
     }
 
     async function save(row) {
-        const local_files = await Promise.all(plan(row).map(schedule));
+        const local_files = await Promise.all(plan(row).map(task => schedule(task)));
         const ok = local_files.filter(file => file.status === "complete" || file.status === "exists").length;
         let download_status = "failed";
         if (ok === local_files.length) download_status = "complete";
@@ -188,10 +191,10 @@
         return { local_files: local_files, download_status: download_status };
     }
 
-    // A text file of the extension's own (e.g. a batch's comments), written
-    // like metadata: queued with the other downloads, overwriting older copies.
+    // A text file of the extension's own (e.g. a job's comments), written
+    // like metadata, overwriting older copies, in the text lane.
     function saveText(filename, text) {
-        return schedule({ filename: filename, type: "metadata", text: text });
+        return schedule({ filename: filename, type: "metadata", text: text }, "text");
     }
 
     root.tidalStorage = { save: save, plan: plan, saveText: saveText };
