@@ -47,6 +47,14 @@
     // takes over an hour) survives a temporary rate limit, about 8 minutes
     // in all, instead of ending at the first refusal.
     const RETRY_WAITS = [2000, 4000, 30000, 60000, 120000, 300000];
+    // Reply threads loaded at the same time. Down the list most threads hold
+    // 1-3 replies but each costs a request, so one at a time drops to ~6
+    // comments per request (measured on a 62k-comment video). A refusal
+    // still pauses all of them (shared cool-down in zs-background.js).
+    const REPLY_PARALLEL = 3;
+    // The pace shown and used for "time left" covers this recent span: the
+    // average since the start overstates it as threads get smaller.
+    const RECENT_MS = 5 * 60 * 1000;
     // Share of TikTok's comment count that counts as complete; the count is
     // cached by TikTok and includes comments it no longer serves.
     const COMPLETE_SHARE = 0.98;
@@ -147,6 +155,28 @@
             let replies = 0;
             for (const ids of threads.values()) replies += ids.size;
             update({comments: topIds.size, replies});
+            sample();
+        }
+
+        // [time, loaded] every 15 s or more, spanning about RECENT_MS.
+        let samples = [];
+        function sample() {
+            const now = env.now(), loaded = collected();
+            if (!samples.length || now - samples[samples.length - 1][0] >= 15000) samples.push([now, loaded]);
+            while (samples.length > 1 && now - samples[1][0] >= RECENT_MS) samples.shift();
+            const [time, count] = samples[0];
+            if (now - time >= 60000) update({recentPerMinute: (loaded - count) / ((now - time) / 60000)});
+        }
+
+        // Loads the given reply threads, REPLY_PARALLEL at a time. Returns
+        // null, or the reason one of them stopped (the others then stop too).
+        async function loadThreads(videoId, ids, startPath) {
+            let next = 0, reason = null;
+            const worker = async () => {
+                while (!reason && next < ids.length) reason = await loadReplies(videoId, ids[next++], startPath) || reason;
+            };
+            await Promise.all(Array.from({length: Math.min(REPLY_PARALLEL, ids.length)}, worker));
+            return reason;
         }
 
         function collected() {
@@ -197,12 +227,10 @@
                 const comments = Array.isArray(page.comments) ? page.comments : [];
                 countPage(comments, null);
                 if (options.includeReplies) {
-                    for (const comment of comments) {
-                        const expected = Number(comment && comment.reply_comment_total) || 0;
-                        if (!expected || comment.cid == null || !wantReplies(String(comment.cid), expected)) continue;
-                        const reason = await loadReplies(videoId, String(comment.cid), startPath);
-                        if (reason) return reason;
-                    }
+                    const ids = comments.filter(comment => comment && comment.cid != null && Number(comment.reply_comment_total) > 0 &&
+                        wantReplies(String(comment.cid), Number(comment.reply_comment_total))).map(comment => String(comment.cid));
+                    const reason = await loadThreads(videoId, ids, startPath);
+                    if (reason) return reason;
                 }
                 if (status.comments >= options.max) return 'Reached the comment limit.';
                 const next = Number(page.cursor);
@@ -342,6 +370,7 @@
                 saved: 0, known: 0, requests: 0, retries: 0, startedAt: env.now(), endedAt: null, lastError: null, message: 'Starting…'};
             topIds = new Set();
             threads = new Map();
+            samples = [];
             run(message.options || {}, runPath)
                 .catch(error => finish('error', String(error && error.message || error)))
                 .finally(() => {
@@ -507,6 +536,7 @@
     root.tidalCommentLoaderFactory = createLoader;
     root.tidalParseCount = parseCount;
     root.tidalRestricted = restricted;
+    root.tidalReplyParallel = REPLY_PARALLEL;
     if (typeof document !== 'undefined' && !root.tidalCommentLoader) {
         root.tidalCommentLoader = createLoader(domEnv(document, window));
     }

@@ -204,6 +204,14 @@ test('loader summary describes a hashtag run', () => {
     assert.equal(summary.rate, '1 min 0 s · 300/min · 10 requests');
 });
 
+test('time left uses the loader\'s recent pace, not the average since the start', () => {
+    const {loaderSummary} = loadPopup();
+    // 6,000 in 10 min is 600/min on average; the last minutes ran at 200/min.
+    const summary = loaderSummary({state:'running', mode:'api', comments:2000, replies:4000, total:10000, saved:6000,
+        requests:500, startedAt:0, now:600000, recentPerMinute:200});
+    assert.equal(summary.rate, '10 min 0 s · 200/min · 500 requests · ~20 min 0 s left');
+});
+
 test('batch summary shows progress, pace, and waiting time', () => {
     const {batchSummary} = loadPopup();
     assert.equal(batchSummary(null), null);

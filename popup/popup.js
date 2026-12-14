@@ -224,7 +224,10 @@ function loaderSummary(status) {
     const loaded = (status.comments || 0) + (status.replies || 0);
     const elapsed = Math.max(0, (status.endedAt || status.now || Date.now()) - status.startedAt);
     // Comments stored by earlier runs count as loaded, but not toward the pace.
-    const perMinute = elapsed > 0 ? (loaded - (status.known || 0)) / (elapsed / 60000) : 0;
+    // The recent pace (last few minutes, from the loader) once there is one:
+    // it falls as reply threads get smaller, and the average lags behind.
+    const perMinute = status.recentPerMinute != null ? status.recentPerMinute :
+        elapsed > 0 ? (loaded - (status.known || 0)) / (elapsed / 60000) : 0;
     const mode = {api: 'Direct', scroll: 'Scrolling'}[status.mode] || 'Starting';
     if (status.job === 'hashtag') {
         const videos = status.videos || 0;

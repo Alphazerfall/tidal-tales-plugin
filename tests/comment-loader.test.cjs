@@ -247,6 +247,24 @@ test('a has_more of 0 on a page with comments does not end the list', async () =
     assert.deepEqual([status.comments, status.pass, status.message], [200, undefined, 'All comments loaded.']);
 });
 
+test('reply threads load three at a time', async () => {
+    const env = apiEnv({total: 120, replies: 60});
+    let inFlight = 0, most = 0;
+    const fetch = env.fetchPage;
+    env.fetchPage = async (path, params) => {
+        inFlight++; most = Math.max(most, inFlight);
+        await new Promise(resolve => setImmediate(resolve));
+        try { return await fetch(path, params); } finally { inFlight--; }
+    };
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    const status = await settle(loader);
+    assert.deepEqual([status.comments, status.replies, status.message], [120, 40 * 60, 'All comments loaded.']);
+    assert.equal(most, 3);
+    // The fake clock advances a second per reading, so the run spans minutes.
+    assert.equal(typeof status.recentPerMinute, 'number');
+});
+
 test('a short first pass triggers a second pass that fills the gap', async () => {
     const env = apiEnv({total: 120, replies: 0, firstWalkStopsAt: 100});
     const loader = factory()(env);

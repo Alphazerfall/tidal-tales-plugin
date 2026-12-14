@@ -144,7 +144,7 @@ Object.assign(zeeschuimer, {
             created_at: iso(batch.createdAt), finished_at: iso(batch.finishedAt), hashtags: batch.hashtags || [],
             videos: {total: status.total, done: status.done, failed: status.failed, skipped: status.skipped},
             settings: this.capture_settings_snapshot(),
-            pacing: {pause_between_videos_ms: this.BATCH_PAUSE_MS, pause_between_requests_ms: [300, 700],
+            pacing: {pause_between_videos_ms: this.BATCH_PAUSE_MS, pause_between_requests_ms: [300, 700], reply_threads_in_parallel: tidalReplyParallel,
                 rate_limit_wait_ms: this.BATCH_RATE_LIMIT_WAIT_MS, max_attempts: this.BATCH_MAX_ATTEMPTS,
                 cooldown_after_403_429_ms: this.DIRECT_COOLDOWN_MS}};
     },
