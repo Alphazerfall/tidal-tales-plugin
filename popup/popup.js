@@ -28,16 +28,18 @@ function renderCaptureSettings(settings) {
     captureSettings = settings;
     const active = Object.values(settings.modules).filter(Boolean).length;
     const collecting = !settings.paused && active > 0;
-    document.getElementById('capture-state').textContent = settings.paused ? 'Capture paused' :
-        active === 0 ? 'All modules off' : 'Capture on';
+    document.getElementById('capture-state').textContent = settings.paused ? 'Paused' :
+        active === 0 ? 'All off' : 'Capturing';
     document.getElementById('state-dot').classList.toggle('active', collecting);
+    // The header toggle pauses and resumes everything.
     const pause = document.getElementById('pause-capture');
-    pause.textContent = settings.paused ? 'Resume capture' : 'Pause all';
+    pause.title = settings.paused ? 'Resume capture' : 'Pause all capture';
     pause.disabled = savingSettings || (!settings.paused && active === 0);
-    document.getElementById('capture-hint').textContent = settings.paused ?
-        'No new items are collected. Queued downloads still finish.' : active === 0 ?
-        'Turn on Videos or Comments to start collecting.' :
-        'Choose what to collect. Changes save automatically.';
+    // Only shown when something is wrong; normal operation needs no hint.
+    const hint = document.getElementById('capture-hint');
+    hint.textContent = settings.paused ? 'Capture is paused: nothing new is collected. Queued downloads still finish.' :
+        active === 0 ? 'Collecting is off. Turn on videos or comments in Settings.' : '';
+    hint.hidden = !hint.textContent;
     for (const [group, prefix] of [['modules', 'capture'], ['options', 'option']]) {
         for (const [key, enabled] of Object.entries(settings[group] || {})) {
             const input = document.getElementById(`${prefix}-${key}`);
@@ -80,10 +82,10 @@ async function updateStats() {
         document.getElementById('export-comments-jsonl').disabled = counts.comments === 0 || exporting;
         document.getElementById('clear-data').disabled = total === 0;
         document.getElementById('collection-total').textContent = `${new Intl.NumberFormat().format(total)} records`;
-        document.getElementById('download-total').textContent = mediaRecords ?
-            `${downloads.complete} complete · ${downloads.pending} pending` +
-            (downloads.unknown ? ` · ${downloads.unknown} unverified` : '') :
-            (total ? 'No media records yet.' : 'Nothing collected yet. Open a TikTok video to begin.');
+        // Only what needs attention: pending or unverified media, or nothing yet.
+        document.getElementById('download-total').textContent = !total ? 'Nothing collected yet.' :
+            [downloads.complete ? `${downloads.complete} media saved` : '', downloads.pending ? `${downloads.pending} pending` : '',
+                downloads.unknown ? `${downloads.unknown} unverified` : ''].filter(Boolean).join(' · ');
         const issues = document.getElementById('download-issues');
         issues.hidden = !downloads.issues;
         issues.textContent = `${downloads.issues} record${downloads.issues === 1 ? ' needs' : 's need'} attention. Export CSV for download errors.`;
@@ -218,15 +220,17 @@ function loaderSummary(status) {
     if (status.job === 'hashtag') {
         const videos = status.videos || 0;
         const minutes = elapsed / 60000;
+        const headline = `${number(videos)} videos`;
         let counts = `${mode} · ${number(videos)} videos for #${status.hashtag}`;
         if (status.total) counts += ` (TikTok count ~${number(status.total)})`;
         if (status.mode === 'api') counts += ` · ${number(status.saved)} saved`;
         let rate = `${formatDuration(elapsed)} · ${number(Math.round(minutes > 0 ? videos / minutes : 0))}/min · ${number(status.requests)} requests`;
         if (status.retries) rate += ` · ${number(status.retries)} retries`;
-        return {counts, rate};
+        return {headline, counts, rate};
     }
     // TikTok's comment count includes replies, so both count toward it.
     const fraction = status.total ? Math.min(1, loaded / status.total) : null;
+    const headline = status.total ? `${number(loaded)} of ~${number(status.total)} comments` : `${number(loaded)} comments`;
     let counts = `${mode} · ${number(status.comments)} comments + ${number(status.replies)} replies`;
     if (status.total) counts += ` of ~${number(status.total)} (${Math.floor(fraction * 100)}%)`;
     if (status.mode === 'api') counts += ` · ${number(status.saved)} saved`;
@@ -236,7 +240,7 @@ function loaderSummary(status) {
     if (status.state === 'running' && status.total > loaded && perMinute > 0) {
         rate += ` · ~${formatDuration((status.total - loaded) / perMinute * 60000)} left`;
     }
-    return {counts, rate, fraction};
+    return {headline, counts, rate, fraction};
 }
 
 // A native progress bar; hidden when the target is unknown.
@@ -255,23 +259,27 @@ function renderLoader() {
     const hashtag = loaderJob === 'hashtag';
     const module = hashtag ? 'tiktok' : 'comments';
     const capturing = Boolean(captureSettings && !captureSettings.paused && captureSettings.modules[module]);
-    document.getElementById('loader-title').textContent = hashtag ? 'Collect hashtag videos' : 'Load all comments';
+    document.getElementById('loader-title').textContent = !loaderTab ? 'No TikTok page open' : hashtag ? 'This hashtag' : 'This video';
     document.getElementById('loader-max-label').textContent = hashtag ? 'Max videos' : 'Max comments';
     document.getElementById('loader-replies-option').hidden = hashtag;
-    button.textContent = running ? 'Stop loading' : hashtag ? 'Collect hashtag videos' : 'Load all comments';
-    button.disabled = !loaderTab || (!running && !capturing);
-    if (!loaderTab) status.textContent = 'Open a TikTok video page to load its comments, or a hashtag page (tiktok.com/tag/…) to collect its videos.';
-    else if (!running && !capturing) status.textContent = `Turn on ${hashtag ? 'Videos' : 'Comments'} capture (and resume capture) first.`;
+    button.textContent = running ? 'Stop' : hashtag ? 'Collect hashtag videos' : 'Load all comments';
+    button.hidden = !loaderTab;
+    button.disabled = !running && !capturing;
+    // One line: what to do, or what happened (the run's message and error).
+    if (!loaderTab) status.textContent = 'Open a TikTok video to load its comments, or a hashtag page (tiktok.com/tag/…) for candidates.';
+    else if (!running && !capturing) status.textContent = `Turn on collecting ${hashtag ? 'videos' : 'comments'} in Settings first.`;
     else if (loaderStatus && loaderStatus.state !== 'idle') {
         status.textContent = [loaderStatus.message, loaderStatus.lastError].filter(Boolean).join(' ');
-    } else status.textContent = hashtag ? 'Lists every video TikTok shows for this hashtag as sampling candidates (metadata only). Keep the tab open.' :
-        'Loads this video\'s comments so they are captured. Keep the tab open.';
+    } else status.textContent = '';
+    // The headline and bar carry the progress; method, pace and requests
+    // are one click away under Details.
     const summary = loaderTab ? loaderSummary(loaderStatus) : null;
-    for (const [id, text] of [['loader-counts', summary && summary.counts], ['loader-rate', summary && summary.rate]]) {
-        const line = document.getElementById(id);
-        line.textContent = text || '';
-        line.hidden = !text;
-    }
+    const headline = document.getElementById('loader-headline');
+    headline.textContent = summary ? summary.headline : '';
+    headline.hidden = !summary;
+    document.getElementById('loader-counts').textContent = summary ? summary.counts : '';
+    document.getElementById('loader-rate').textContent = summary ? summary.rate : '';
+    document.getElementById('loader-details').hidden = !summary;
     setProgress('loader-progress', summary ? summary.fraction : null);
 }
 
@@ -352,8 +360,9 @@ let batchShown = false;
 async function refreshBatch() {
     try { batchStatus = background().batch_status(); }
     catch (error) { console.error('Could not read the batch status', error); }
-    // The batch section starts collapsed; open it once if a batch exists.
-    if (batchStatus && !batchShown) {
+    // The batch section starts collapsed; open it once while a batch is
+    // under way (the toolbar badge shows its progress otherwise).
+    if (batchStatus && ['running', 'paused'].includes(batchStatus.state) && !batchShown) {
         batchShown = true;
         document.getElementById('batch-section').open = true;
     }

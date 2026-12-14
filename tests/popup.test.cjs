@@ -63,12 +63,12 @@ const allModules = {tiktok:true,comments:true};
 test('pause preserves individual switch choices and resume action', () => {
     const {popup,elements}=controlHarness();
     popup.renderCaptureSettings({paused:true,modules:{...allModules,comments:false}});
-    assert.equal(elements.get('capture-state').textContent,'Capture paused');
-    assert.equal(elements.get('pause-capture').textContent,'Resume capture');
+    assert.equal(elements.get('capture-state').textContent,'Paused');
+    assert.equal(elements.get('pause-capture').title,'Resume capture');
     assert.equal(elements.get('capture-comments').checked,false);
     assert.equal(elements.get('capture-tiktok').checked,true);
     popup.renderCaptureSettings({paused:false,modules:{tiktok:false,comments:false}});
-    assert.equal(elements.get('capture-state').textContent,'All modules off');
+    assert.equal(elements.get('capture-state').textContent,'All off');
     assert.equal(elements.get('pause-capture').disabled,true);
 });
 
@@ -142,6 +142,8 @@ test('loader summary reports progress, rate, and remaining time', () => {
     assert.equal(loaderSummary(null), null);
     const running = loaderSummary({state:'running', mode:'api', comments:300, replies:100, total:1300, saved:401,
         requests:12, retries:1, startedAt:0, now:120000});
+    // The headline is what the popup shows large; the rest sits under Details.
+    assert.equal(running.headline, '400 of ~1,300 comments');
     assert.equal(running.counts, 'Direct · 300 comments + 100 replies of ~1,300 (30%) · 401 saved');
     assert.equal(Math.round(running.fraction * 1000), 308);
     assert.equal(loaderSummary({state:'running', mode:'api', comments:1, replies:0, total:1, startedAt:0, now:1, pass:2}).counts,

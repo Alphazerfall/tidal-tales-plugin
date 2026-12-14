@@ -8,29 +8,62 @@
 </head>
 <body>
     <header>
-        <img src="../images/logo-comments-48.png" width="36" height="36" alt="">
-        <div><h1>Tidal Tales <span class="edition">Comments</span></h1><span class="muted">TikTok videos and comments</span></div>
-        <span class="local-label">Local only</span>
+        <img src="../images/logo-comments-48.png" width="32" height="32" alt="">
+        <h1>Tidal Tales <span class="edition">Comments</span></h1>
+        <button id="pause-capture" class="state-toggle" disabled><span class="state-dot" id="state-dot"></span><span id="capture-state">Loading…</span></button>
     </header>
 
     <main>
-        <section class="capture-state" aria-label="Capture status">
-            <div><span class="state-dot" id="state-dot"></span><strong id="capture-state">Loading…</strong></div>
-            <button id="pause-capture" class="quiet-button" disabled>Pause all</button>
-        </section>
-        <p id="capture-hint" class="hint">Choose what to collect. Changes save automatically.</p>
+        <p id="capture-hint" class="notice" hidden></p>
 
-        <section class="modules" aria-label="Capture modules">
-            <div class="module-row">
-                <label for="capture-tiktok">Videos <span class="muted inline-note">&amp; photo posts</span></label><span class="count" id="count-tiktok">0</span>
-                <input id="capture-tiktok" class="switch" type="checkbox" role="switch" data-module="tiktok" aria-label="Capture TikTok videos and photo posts" disabled>
-            </div>
-            <div class="module-row">
-                <label for="capture-comments">Comments</label><span class="count" id="count-comments">0</span>
-                <input id="capture-comments" class="switch" type="checkbox" role="switch" data-module="comments" aria-label="Capture TikTok comments" disabled>
-            </div>
+        <!-- What matters first: the open TikTok page and its progress. -->
+        <section class="hero" aria-label="This page">
+            <h2 id="loader-title">No TikTok page open</h2>
+            <p id="loader-headline" class="headline" hidden></p>
+            <progress id="loader-progress" max="1" aria-label="Comments loaded of TikTok's count" hidden></progress>
+            <p id="loader-status" class="hint" aria-live="polite"></p>
+            <button id="loader-toggle" class="primary-button" hidden>Load all comments</button>
+            <details id="loader-details" class="loader-details" hidden>
+                <summary>Details</summary>
+                <p id="loader-counts" class="loader-line"></p>
+                <p id="loader-rate" class="loader-line"></p>
+            </details>
+        </section>
+
+        <section class="collection" aria-label="Collection summary">
+            <div class="collection-heading"><h2>Collected</h2>
+                <span class="collection-counts"><span id="count-tiktok">0</span> videos · <span id="count-comments">0</span> comments</span></div>
+            <p id="download-total" class="hint">Loading…</p>
+            <p id="download-issues" class="notice" hidden></p>
+            <button id="export-comments-jsonl" class="quiet-button wide-button" disabled>Export comments.jsonl</button>
+        </section>
+        <div id="status" class="notice" role="status" aria-live="polite" hidden></div>
+
+        <!-- Everything else, one line each until opened. -->
+        <nav class="menu" aria-label="More">
+            <details class="batch" id="batch-section">
+                <summary>Batch collection</summary>
+                <p class="hint">TikTok video URLs or IDs, one per line.</p>
+                <textarea id="batch-input" rows="3" spellcheck="false" placeholder="https://www.tiktok.com/@user/video/…" aria-label="TikTok video URLs or IDs, one per line"></textarea>
+                <div class="batch-buttons">
+                    <button id="batch-load" class="quiet-button">Load list</button>
+                    <button id="batch-toggle" class="quiet-button" disabled>Start batch</button>
+                </div>
+                <p id="batch-status" class="loader-line" aria-live="polite" hidden></p>
+                <progress id="batch-progress" max="1" aria-label="Videos processed" hidden></progress>
+                <p id="batch-detail" class="loader-line muted" hidden></p>
+                <button id="batch-report" class="quiet-button wide-button" disabled>Batch report (JSON)</button>
+            </details>
             <details class="settings">
                 <summary>Settings</summary>
+                <div class="module-row">
+                    <label for="capture-tiktok">Collect videos <span class="muted inline-note">&amp; photo posts</span></label>
+                    <input id="capture-tiktok" class="switch" type="checkbox" role="switch" data-module="tiktok" aria-label="Capture TikTok videos and photo posts" disabled>
+                </div>
+                <div class="module-row">
+                    <label for="capture-comments">Collect comments</label>
+                    <input id="capture-comments" class="switch" type="checkbox" role="switch" data-module="comments" aria-label="Capture TikTok comments" disabled>
+                </div>
                 <div class="module-row">
                     <label for="option-openVideoOnly">Only the open video <span class="muted inline-note">skip feeds</span></label>
                     <input id="option-openVideoOnly" class="switch" type="checkbox" role="switch" data-option="openVideoOnly" aria-label="Capture only the TikTok video that is open" disabled>
@@ -48,54 +81,19 @@
                     <label id="loader-replies-option"><input id="loader-replies" type="checkbox" checked> Replies</label>
                 </div>
             </details>
-        </section>
-
-        <section class="comment-loader" aria-label="TikTok loader">
-            <h2 id="loader-title">Load all comments</h2>
-            <p id="loader-status" class="hint" aria-live="polite">Open a TikTok video to load its comments.</p>
-            <p id="loader-counts" class="loader-line" hidden></p>
-            <progress id="loader-progress" max="1" aria-label="Comments loaded of TikTok's count" hidden></progress>
-            <p id="loader-rate" class="loader-line muted" hidden></p>
-            <button id="loader-toggle" class="quiet-button wide-button" disabled>Load all comments</button>
-        </section>
-
-        <details class="batch" id="batch-section">
-            <summary>Batch collection</summary>
-            <p class="hint">Paste TikTok video URLs or candidate IDs, one per line. Each video opens in a background tab; its metadata, media and comments are saved.</p>
-            <textarea id="batch-input" rows="3" spellcheck="false" placeholder="https://www.tiktok.com/@user/video/…" aria-label="TikTok video URLs or IDs, one per line"></textarea>
-            <div class="batch-buttons">
-                <button id="batch-load" class="quiet-button">Load list</button>
-                <button id="batch-toggle" class="quiet-button" disabled>Start batch</button>
-            </div>
-            <p id="batch-status" class="loader-line" aria-live="polite" hidden></p>
-            <progress id="batch-progress" max="1" aria-label="Videos processed" hidden></progress>
-            <p id="batch-detail" class="loader-line muted" hidden></p>
-            <button id="batch-report" class="quiet-button wide-button" disabled>Batch report (JSON)</button>
-        </details>
-
-        <section class="collection" aria-label="Collection summary">
-            <div class="collection-heading"><h2>Your collection</h2><strong id="collection-total">0 records</strong></div>
-            <p id="download-total" class="hint">Loading download status…</p>
-            <p id="download-issues" class="notice" hidden></p>
-            <button id="export-comments-jsonl" class="primary-button" disabled>Export comments (comments.jsonl)</button>
-            <button id="export-candidates" class="quiet-button wide-button" disabled>Hashtag candidates (<span id="count-candidates">0</span>)</button>
             <details class="more-exports">
-                <summary>Other formats</summary>
+                <summary>More exports &amp; data</summary>
+                <button id="export-candidates" class="quiet-button wide-button" disabled>Hashtag candidates (<span id="count-candidates">0</span>)</button>
                 <button id="export-comments" class="quiet-button wide-button" disabled>Comments, Apify format (JSON)</button>
                 <button id="export-csv" class="quiet-button wide-button" disabled>Videos (CSV)</button>
+                <p class="hint"><span id="collection-total">0 records</span> in the database. Media and JSON save automatically to Downloads / tidaltales-comments; clearing keeps those files.</p>
+                <button id="clear-data" class="danger-button">Clear metadata…</button>
             </details>
-            <p class="hint storage-note">Media and JSON save automatically to Downloads / tidaltales-comments.</p>
-        </section>
-        <div id="status" class="notice" role="status" aria-live="polite" hidden></div>
-        <details class="manage">
-            <summary>Manage collection</summary>
-            <p class="hint">Clearing removes all collected metadata. Downloaded files stay on disk, and queued downloads continue.</p>
-            <button id="clear-data" class="danger-button">Clear metadata…</button>
-        </details>
+        </nav>
     </main>
     <footer>
-        <span id="version"></span>
-        <nav aria-label="Resources"><a href="https://tidaltal.es" target="_blank" rel="noopener">Help</a><a href="https://github.com/digitalmethodsinitiative/zeeschuimer" target="_blank" rel="noopener">Zeeschuimer</a></nav>
+        <span><span id="version"></span> · Local only</span>
+        <span class="links"><a href="https://tidaltal.es" target="_blank" rel="noopener">Help</a><a href="https://github.com/digitalmethodsinitiative/zeeschuimer" target="_blank" rel="noopener">Zeeschuimer</a></span>
     </footer>
     <script src="../js/exports.js"></script>
     <script src="popup.js"></script>
