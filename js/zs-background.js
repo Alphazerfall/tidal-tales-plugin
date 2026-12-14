@@ -307,6 +307,14 @@ window.zeeschuimer = {
         const stored = text ? await this.enqueue(() => this.parse_request(text, tab.url, url.href, tab.id)) : 0;
         return {url: url.href, status: response.status, text, stored};
     },
+    // The newest stored capture of a video and its files, for the popup.
+    async video_status(videoId) {
+        const rows = await db.items.where({item_id: String(videoId)})
+            .filter(row => row.source_platform === 'tiktok.com' && row.download_status !== 'not_applicable').toArray();
+        const row = rows.sort((a, b) => (b.timestamp_collected || 0) - (a.timestamp_collected || 0))[0];
+        return row ? {status: row.download_status, error: row.download_error || null,
+            files: (row.local_files || []).map(({type, status, error}) => ({type, status, error: error || null}))} : null;
+    },
     // Comment IDs of a video already stored, for the loader to skip reply
     // threads it already has: {top: [cid], replies: {parentCid: [cid]}}.
     async known_comments(videoId) {

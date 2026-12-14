@@ -16,7 +16,7 @@ function loadPopup(overrides = {}) {
         ...overrides
     };
     vm.createContext(context);
-    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, seminarComments, hashtagCandidates, batchSummary};`, context);
+    vm.runInContext(`${source}\nthis.popupExports = {contentType, fileDetails, toExportRow, escapeCSV, renderCaptureSettings, saveCaptureSettings, toApifyComment, commentsForExport, loaderSummary, mediaSummary, seminarComments, hashtagCandidates, batchSummary};`, context);
     return context.popupExports;
 }
 
@@ -211,4 +211,16 @@ test('batch summary shows progress, pace, and waiting time', () => {
         averageMs:100000, waitUntil:120000, now:60000, message:'TikTok is limiting requests; waiting before retrying.'});
     assert.equal(summary.progress, 'Running · 12 / 300 done · 2 failed · now 7312');
     assert.equal(summary.detail, '1 min 40 s per video · ~7 h 56 min left · waiting 1 min 0 s · TikTok is limiting requests; waiting before retrying.');
+});
+
+test('media summary says whether the open video and its files were saved', () => {
+    const {mediaSummary} = loadPopup();
+    assert.equal(mediaSummary(null, true), 'Video not captured yet.');
+    assert.equal(mediaSummary(null, false), 'Collecting videos is off (Settings).');
+    assert.equal(mediaSummary({status: 'pending', files: []}, true), 'Video captured · downloading its files…');
+    const files = [{type: 'metadata', status: 'complete'}, {type: 'video', status: 'complete'}, {type: 'image', status: 'exists'}];
+    assert.equal(mediaSummary({status: 'complete', files}, true), 'Video saved: metadata, video file, image.');
+    files[1] = {type: 'video', status: 'error', error: 'Server returned text/html instead of media'};
+    assert.equal(mediaSummary({status: 'partial', files}, true),
+        'Video captured, 2 of 3 files saved. Not saved: video file (Server returned text/html instead of media).');
 });

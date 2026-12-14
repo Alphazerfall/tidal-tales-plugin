@@ -20,6 +20,9 @@ button[hidden] { display: none; }
 /* The open page: the one thing to look at. */
 .hero { border: 1px solid #e1e8eb; border-radius: 9px; padding: 12px; }
 .hero h2 { color: #657580; font-weight: 600; }
+.media-line { margin: 2px 0 4px; font-size: 11px; color: #28645d; }
+.media-line.problem { color: #82531b; }
+.media-line[hidden] { display: none; }
 .headline { margin: 2px 0 6px; font-size: 20px; font-weight: 650; letter-spacing: -.3px; font-variant-numeric: tabular-nums; }
 .loader-details { margin-top: 8px; }
 .loader-details[hidden] { display: none; }

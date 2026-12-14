@@ -193,6 +193,21 @@ const TAG_PAGE = /^https:\/\/(?:www\.)?tiktok\.com\/tag\/[^/?#]+/;
 let loaderTab = null;
 let loaderJob = 'comments';
 let loaderStatus = null;
+let videoStatus = null;
+
+// One line on the open video itself: captured? its files saved? why not?
+// `video` is zeeschuimer.video_status(): {status, error, files: [{type, status, error}]}.
+function mediaSummary(video, collectingVideos) {
+    if (!video) return collectingVideos ? 'Video not captured yet.' : 'Collecting videos is off (Settings).';
+    const ok = file => ['complete', 'exists'].includes(file.status);
+    const label = file => ({metadata: 'metadata', video: 'video file'}[file.type] || 'image');
+    const saved = video.files.filter(ok);
+    if (video.status === 'pending' || !video.files.length) return 'Video captured · downloading its files…';
+    if (video.status === 'complete') return `Video saved: ${[...new Set(saved.map(label))].join(', ')}.`;
+    const missing = video.files.filter(file => !ok(file)).map(file => `${label(file)} (${file.error || file.status})`);
+    return `Video captured, ${saved.length} of ${video.files.length} files saved. Not saved: ${missing.join('; ')}.` +
+        (video.error ? ` ${video.error}` : '');
+}
 
 // The loader runs inside the TikTok tab, so it keeps going after the popup
 // closes; the background page injects it (a no-op if present) and relays.
@@ -281,6 +296,10 @@ function renderLoader() {
     document.getElementById('loader-counts').textContent = summary ? summary.counts : '';
     document.getElementById('loader-rate').textContent = summary ? summary.rate : '';
     document.getElementById('loader-details').hidden = !summary;
+    const media = document.getElementById('video-status');
+    media.textContent = videoStatus ? mediaSummary(videoStatus.data, Boolean(captureSettings && captureSettings.modules.tiktok)) : '';
+    media.hidden = !media.textContent;
+    media.classList.toggle('problem', Boolean(videoStatus && videoStatus.data && ['failed', 'partial'].includes(videoStatus.data.status)));
     setProgress('loader-progress', summary ? summary.fraction : null);
 }
 
@@ -290,10 +309,13 @@ async function refreshLoader() {
         loaderTab = tab && (VIDEO_PAGE.test(tab.url || '') || TAG_PAGE.test(tab.url || '')) ? tab : null;
         loaderJob = loaderTab && TAG_PAGE.test(loaderTab.url) ? 'hashtag' : 'comments';
         loaderStatus = loaderTab ? await loaderCommand({action: 'status'}) : null;
+        const videoId = loaderTab && (loaderTab.url.match(/\/(?:video|photo)\/(\d+)/) || [])[1];
+        videoStatus = videoId ? {data: await background().video_status(videoId)} : null;
     } catch (error) {
         console.error('Could not reach the comment loader', error);
         loaderTab = null;
         loaderStatus = null;
+        videoStatus = null;
     }
     renderLoader();
 }

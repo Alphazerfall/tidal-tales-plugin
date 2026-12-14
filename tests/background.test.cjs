@@ -459,3 +459,13 @@ test('deleted videos are skipped with their cause; other TikTok codes are report
     assert.ok(requested.includes('/api/comment/list/'));
     assert.equal(requested.filter(path=>path==='/@_/video/111').length,1);
 });
+test('video status reports the newest capture of a video and its files',async()=>{
+    const {zs,tables}=harness();await zs.ready;
+    tables.items.rows.push({id:1,item_id:'700',source_platform:'tiktok.com',timestamp_collected:1,download_status:'failed',local_files:[]},
+        {id:2,item_id:'700',source_platform:'tiktok.com',timestamp_collected:2,download_status:'complete',
+            local_files:[{filename:'x.mp4',type:'video',status:'complete'}]},
+        {id:3,item_id:'700',source_platform:'tiktok.com',timestamp_collected:3,download_status:'not_applicable',data:{_tt_type:'comment'}});
+    assert.deepEqual(JSON.parse(JSON.stringify(await zs.video_status('700'))),
+        {status:'complete',error:null,files:[{type:'video',status:'complete',error:null}]});
+    assert.equal(await zs.video_status('999'),null);
+});

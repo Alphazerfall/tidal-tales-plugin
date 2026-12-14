@@ -43,7 +43,7 @@ With **Direct requests** on, the loader first requests the open video's metadata
 
 The loader reads the video's comment count (from TikTok's video data, or the count shown on the page) and uses it as its target. TikTok's count includes replies. If the first pass ends below 98 % of it, the loader makes a second pass: it reads the comment list again from the top and reloads every reply thread that returned fewer replies than TikTok announced. Comments are counted by ID, so nothing is counted twice. If a gap remains, the final message reports the coverage, for example "Loaded 1,250 of 1,308 (95 %)"; the rest are usually comments TikTok counts but no longer serves (deleted, hidden or filtered). A manual run with **Max comments** or without replies skips the second pass.
 
-The popup shows the loader's progress for the open tab: large, comments and replies loaded of TikTok's count with a progress bar, and the run's message when it ends. Under **Details**:
+The popup shows, for the open video, whether the video itself was captured and which of its files (metadata, video file, images) were saved, with the reason when one failed. Below that, the loader's progress for the open tab: large, comments and replies loaded of TikTok's count with a progress bar, and the run's message when it ends. Under **Details**:
 
 - the method (**Direct** or **Scrolling**), comments and replies loaded, TikTok's count with the share collected, how many items the database stored (**saved**; this includes the video, so it can be slightly higher than the loaded count; a value far below it means capture is not working), and whether the second pass is running;
 - elapsed time, comments per minute, requests, retries, and the estimated time left.
