@@ -13,23 +13,28 @@
         <a id="back" href="dashboard.html" class="back">← Dashboard</a>
     </header>
 
-    <section class="panel video">
-        <a id="video-link" class="thumb" target="_blank" rel="noopener" aria-label="Open on TikTok"><img id="video-cover" alt=""></a>
+    <section class="video box">
+        <div class="player-box">
+            <video id="player" class="player" controls playsinline preload="none" aria-label="The video"></video>
+            <p id="player-note" class="muted sub">Loading the video from TikTok…</p>
+        </div>
         <div>
             <p id="video-who" class="muted"></p>
             <p id="video-desc"></p>
-            <div id="stats" class="tiles"></div>
+            <p id="stats" class="figures"></p>
+            <p id="run-note" class="line muted" hidden></p>
+            <p class="line"><a id="video-link" target="_blank" rel="noopener">Open on TikTok ↗</a></p>
         </div>
     </section>
 
     <div id="charts" class="charts" hidden>
-        <section class="panel chart" aria-labelledby="timeline-title">
+        <section class="chart box" aria-labelledby="timeline-title">
             <h2 id="timeline-title">Comments over time</h2>
             <p id="timeline-sub" class="muted sub"></p>
             <div id="timeline" class="plot"></div>
             <details class="table-view"><summary>Show as table</summary><table id="timeline-table"></table></details>
         </section>
-        <section class="panel chart" aria-labelledby="top-title">
+        <section class="chart box" aria-labelledby="top-title">
             <h2 id="top-title">Most active commenters</h2>
             <p class="muted sub">Comments and replies written. Click a name to read them.</p>
             <ol id="top" class="top"></ol>
@@ -45,13 +50,13 @@
             <option value="oldest">Oldest</option>
         </select></label>
         <label><input id="media-only" type="checkbox"> Only with GIF or photo</label>
-        <button id="time-chip" class="chip" hidden></button>
         <span class="spacer"></span>
         <span id="shown" class="muted"></span>
     </div>
+    <p id="time-filter" class="line" hidden><span></span> <button id="time-chip" class="link">Show all times</button></p>
     <p id="message" class="muted empty" role="status" aria-live="polite">Loading comments…</p>
     <div id="list"></div>
-    <button id="more" class="quiet" hidden>Show more</button>
+    <button id="more" class="secondary" hidden>Show more</button>
     <div id="tooltip" class="tooltip" role="tooltip" hidden></div>
 
     <script src="../js/exports.js"></script>

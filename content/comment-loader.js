@@ -71,6 +71,10 @@
     // gives TikTok five chances to load more, about 15-20 s.
     const STALL_ROUNDS = 10;
     const NUDGE_PX = 600;
+    // While TikTok shows a captcha the loader waits for the user to solve it
+    // (it never solves one), checking this often.
+    const CAPTCHA_WAIT_MS = 2000;
+    const CAPTCHA = 'TikTok shows a captcha in this tab. Solve it there; loading continues by itself.';
 
     function createLoader(env) {
         let status = {state: 'idle'};
@@ -84,7 +88,16 @@
         }
 
         function finish(state, message) {
+            setCaptcha(false);
             update({state, message, endedAt: env.now()});
+        }
+
+        // Tells the background (toolbar badge, dashboard) when a captcha
+        // appears and goes.
+        function setCaptcha(on) {
+            if (Boolean(status.captcha) === on) return;
+            update(on ? {captcha: true, message: CAPTCHA} : {captcha: false, message: 'Captcha solved; loading continues.'});
+            if (env.reportCaptcha) env.reportCaptcha(on);
         }
 
         // The background stored the page's items when it fetched it.
@@ -314,6 +327,13 @@
             job.prepare();
             while (!stopRequested) {
                 if (env.path() !== startPath) return finish('stopped', 'The page changed, so loading stopped.');
+                // A captcha hides the list; waiting for it is not a stall.
+                if (env.captcha && env.captcha()) {
+                    setCaptcha(true);
+                    await env.sleep(CAPTCHA_WAIT_MS);
+                    continue;
+                }
+                setCaptcha(false);
                 const before = env.counts();
                 if (before[job.keys[0]] >= options.max) return finish('done', job.limit);
                 job.step(options);
@@ -506,6 +526,14 @@
         return {
             now: () => Date.now(),
             path: () => window.location.pathname,
+            // TikTok's captcha is a modal whose ids and classes contain
+            // "captcha" (e.g. captcha-verify-container); matched loosely, and
+            // only when it is actually shown at a usable size.
+            captcha: () => all('[id*="captcha" i], [class*="captcha" i]').some(node => {
+                const box = node.getBoundingClientRect();
+                return box.width > 100 && box.height > 100;
+            }),
+            reportCaptcha: on => browser.runtime.sendMessage({type: 'tidal-captcha', on}).catch(() => {}),
             videoId: () => (window.location.pathname.match(/^\/@[^/]+\/(?:video|photo)\/(\d+)/) || [])[1] || null,
             hashtag() {
                 const match = window.location.pathname.match(/^\/tag\/([^/]+)/);

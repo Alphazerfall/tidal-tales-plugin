@@ -335,10 +335,15 @@ window.zeeschuimer = {
         } else if (view && view.run) {
             rows = this.batch ? await db.items.where('item_id').anyOf(this.batch.items.map(item => item.videoId)).toArray() : [];
         } else rows = await db.items.where('data._tt_type').equals('video').toArray();
-        const cards = latestById(rows.filter(row => row.source_platform === 'tiktok.com' && !isComment(row))).map(row => videoCard(row));
+        const videos = rows.filter(row => row.source_platform === 'tiktok.com' && !isComment(row));
+        // Rows are numbered as they are stored, so the first row of a video
+        // is its place in TikTok's list (the hashtag page's ranking).
+        const first = new Map();
+        for (const row of videos) if (!first.has(row.item_id) || row.id < first.get(row.item_id)) first.set(row.item_id, row.id);
+        const cards = latestById(videos).map(row => ({...videoCard(row), rank: first.get(row.item_id) || 0}));
         if (view && view.run && this.batch) {
             const known = new Set(cards.map(card => card.id));
-            for (const item of this.batch.items) if (!known.has(item.videoId)) cards.push(videoCard({item_id: item.videoId, data: {}}, item.url));
+            for (const item of this.batch.items) if (!known.has(item.videoId)) cards.push({...videoCard({item_id: item.videoId, data: {}}, item.url), rank: Infinity});
         }
         return cards;
     },
@@ -350,7 +355,8 @@ window.zeeschuimer = {
         const [comments, videos] = await Promise.all([db.items.where('data.aweme_id').equals(id).toArray(),
             db.items.where('item_id').equals(id).filter(row => row.source_platform === 'tiktok.com' && !isComment(row)).toArray()]);
         const video = latestById(videos)[0];
-        return {video: video ? videoCard(video) : null, ...commentThreads(comments)};
+        const item = this.batch && this.batch.items.find(entry => entry.videoId === id);
+        return {video: video ? videoCard(video) : null, run: item ? {state: item.state, message: item.message || ''} : null, ...commentThreads(comments)};
     },
     // Live numbers for the dashboard's cards: comments stored (one row per
     // comment since 2.14; a count per video is an index count, ~ms), the
@@ -408,6 +414,38 @@ window.zeeschuimer = {
         const text = response.ok ? await response.text() : '';
         const stored = text ? await this.enqueue(() => this.parse_request(text, tab.url, url.href, tab.id)) : 0;
         return {url: url.href, status: response.status, text, stored};
+    },
+    // The detail page plays a video with this file. TikTok's embedded player
+    // refuses extension pages, and extension pages may not open downloaded
+    // files, so the file is fetched from TikTok again: with the browser's
+    // TikTok cookies and TikTok as referrer (see onBeforeSendHeaders below),
+    // as when the video plays on its page. A link that has expired (after
+    // about two days) is renewed by fetching the video's page first.
+    async video_file(videoId) {
+        await this.ready;
+        const id = String(videoId);
+        const latest = async () => {
+            const rows = await db.items.where('item_id').equals(id).filter(row => row.source_platform === 'tiktok.com' && !isComment(row)).toArray();
+            const data = (latestById(rows)[0] || {}).data || {};
+            const url = firstUrl(data.video && (data.video.playAddr || data.video.downloadAddr));
+            const author = data.author && (data.author.uniqueId || data.author.unique_id);
+            return {url: /^https:\/\/[\w.-]+\.tiktok\.com\/video\//.test(url || '') ? url : null, author: /^[\w.]+$/.test(author || '') ? author : '_'};
+        };
+        const usable = url => {
+            const params = new URL(url).searchParams;
+            const expires = Number(params.get('expire') || params.get('x-expires'));
+            return !expires || expires * 1000 > Date.now() + 60 * 1000;
+        };
+        let {url, author} = await latest();
+        if (!url || !usable(url)) {
+            const page = `https://www.tiktok.com/@${author}/video/${id}`;
+            await this.direct_get({path: new URL(page).pathname}, {id: -1, url: page});
+            ({url} = await latest());
+        }
+        if (!url) throw new Error('TikTok sent no video file for this post.');
+        const response = await fetch(url, {credentials: 'include', signal: AbortSignal.timeout(60 * 1000)});
+        if (!response.ok) throw new Error(`TikTok refused the video file (HTTP ${response.status}).`);
+        return response.blob();
     },
     // The newest stored capture of a video and its files, for the popup.
     async video_status(videoId) {
@@ -532,6 +570,14 @@ window.zeeschuimer = {
 };
 zeeschuimer.ready = zeeschuimer.init();
 zeeschuimer.ready.catch(error => console.error('Tidal Tales database initialization failed:', error));
+// TikTok's video servers answer 403 without TikTok as referrer (probed).
+// Only the add-on's own requests (video_file) are changed.
+browser.webRequest.onBeforeSendHeaders.addListener(details => {
+    if (details.tabId !== -1 || !String(details.originUrl || '').startsWith(browser.runtime.getURL(''))) return {};
+    const requestHeaders = details.requestHeaders.filter(header => header.name.toLowerCase() !== 'referer');
+    requestHeaders.push({name: 'Referer', value: 'https://www.tiktok.com/'});
+    return {requestHeaders};
+}, {urls: ['https://*.tiktok.com/video/*']}, ['blocking', 'requestHeaders']);
 browser.webRequest.onBeforeRequest.addListener(details => zeeschuimer.listener(details), {
     urls: ['https://*.tiktok.com/*'],
     types: ['main_frame', 'xmlhttprequest']
@@ -550,12 +596,14 @@ browser.runtime.onMessage.addListener((message, sender) => {
     if (!message || sender.id !== browser.runtime.id || !sender.tab) return undefined;
     if (message.type === 'tidal-direct-get') return zeeschuimer.direct_get(message, sender.tab);
     if (message.type === 'tidal-known-comments') return zeeschuimer.known_comments(message.videoId);
+    if (message.type === 'tidal-captcha') return zeeschuimer.captcha_seen(sender.tab.id, Boolean(message.on));
     if (message.type === 'tidal-video-progress') {
         return zeeschuimer.video_progress_save(String(message.videoId), Array.isArray(message.threads) ? message.threads : [], message.cursor);
     }
     return undefined;
 });
 browser.tabs.onRemoved.addListener(tabId => {
+    zeeschuimer.captcha_seen(tabId, false);
     zeeschuimer.release_tab_loader(tabId);
     delete zeeschuimer.tab_url_map[tabId];
     delete zeeschuimer.autoloaded[tabId];

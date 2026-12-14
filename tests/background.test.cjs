@@ -58,9 +58,9 @@ function harness(options={}) {
                 create:async details=>{opened.push(details.url);return {id:7};},
                 onUpdated:{addListener(){},removeListener(){}},
                 executeScript:async(tabId,details)=>{injected.push([tabId,details]);return [{state:'running'}];}},
-            browserAction:{setBadgeText({text}){badge.text=text;},setBadgeBackgroundColor({color}){badge.color=color;}},
+            browserAction:{setBadgeText({text}){badge.text=text;},setBadgeBackgroundColor({color}){badge.color=color;},setTitle({title}){badge.title=title;}},
             runtime:{id:'self',getManifest:()=>({version:'9.9.9'}),onMessage:{addListener(callback){messageListener=callback;}}},
-            webRequest:{onBeforeRequest:{addListener(callback){beforeRequestListener=callback;}},filterResponseData(){return filter={write(){},disconnect(){this.disconnected=true;}};}},
+            webRequest:{onBeforeSendHeaders:{addListener(){}},onBeforeRequest:{addListener(callback){beforeRequestListener=callback;}},filterResponseData(){return filter={write(){},disconnect(){this.disconnected=true;}};}},
             webNavigation:{onCommitted:{addListener(){}},onHistoryStateUpdated:{addListener(){}}}}};
     context.window=context; vm.createContext(context);
     for(const file of ['js/exports.js','js/zs-background.js','content/comment-loader.js','js/batch.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
@@ -458,6 +458,16 @@ test('private videos and their comments are not stored; the batch skips them',as
         'https://www.tiktok.com/api/comment/list/?aweme_id=999',-1);
     assert.equal(tables.items.rows.length,0);
 });
+test('a captcha in a loader tab shows "!" on the toolbar until solved or closed',async()=>{
+    const {zs,badge}=await batchHarness({});
+    zs.captcha_seen(7,true);
+    assert.deepEqual([badge.text,badge.color,zs.captcha_tab],['!','#c62828',7]);
+    zs.captcha_seen(8,false);   // another tab's all-clear changes nothing
+    assert.equal(badge.text,'!');
+    zs.captcha_seen(7,false);
+    assert.deepEqual([badge.text,badge.title,zs.captcha_tab],['',null,null]);
+});
+
 test('the toolbar badge shows batch progress, red when paused',async()=>{
     const {zs,badge}=await batchHarness({222:{message:'TikTok stopped answering (rate limit or captcha).'}});
     await zs.batch_load('https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222');

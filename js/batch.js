@@ -49,8 +49,15 @@ Object.assign(zeeschuimer, {
     },
 
     // Progress on the toolbar icon: "12/50" while running (orange) or paused
-    // (red), "✓" when done, nothing for a batch that has not started.
+    // (red), "✓" when done, nothing for a batch that has not started. A
+    // captcha in a loader's tab takes precedence: "!" until it is solved.
     batch_badge() {
+        browser.browserAction.setTitle({title: this.captcha_tab != null ? 'TikTok shows a captcha: solve it in the TikTok tab' : null});
+        if (this.captcha_tab != null) {
+            browser.browserAction.setBadgeText({text: '!'});
+            browser.browserAction.setBadgeBackgroundColor({color: '#c62828'});
+            return;
+        }
         const status = this.batch_status();
         const shown = status && ['running', 'paused', 'done'].includes(status.state);
         const text = !shown ? '' : status.state === 'done' ? '✓' : `${status.done + status.failed + status.skipped}/${status.total}`;
@@ -272,6 +279,18 @@ Object.assign(zeeschuimer, {
 
     async search_stop() {
         if (this.search) await this.loader_command(this.search.tabId, {action: 'stop'}).catch(() => {});
+    },
+
+    // The tab where a loader waits for a captcha to be solved (see
+    // comment-loader.js), or null.
+    captcha_tab: null,
+    captcha_seen(tabId, on) {
+        if (on) this.captcha_tab = tabId;
+        else if (this.captcha_tab === tabId) this.captcha_tab = null;
+        this.batch_badge();
+    },
+    async captcha_show() {
+        if (this.captcha_tab != null) await browser.tabs.update(this.captcha_tab, {active: true});
     },
 
     async search_show() {

@@ -241,6 +241,23 @@ test('hashtag job scrolls the tag page and honours the video limit', async () =>
     assert.deepEqual([status.mode, status.videos, status.message], ['scroll', 60, 'Reached the video limit.']);
 });
 
+test('a captcha pauses scrolling without counting as a stall, and is reported', async () => {
+    const env = fakeEnv({total: 60});
+    env.page = '/tag/afd';
+    env.hashtag = () => 'afd';
+    let checks = 0;
+    env.captcha = () => ++checks <= 15;   // longer than STALL_ROUNDS
+    // Behind the captcha nothing loads.
+    const scrollPage = env.scrollPage;
+    env.scrollPage = () => { if (checks > 15) scrollPage(); };
+    env.reported = [];
+    env.reportCaptcha = on => env.reported.push(on);
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    const status = await settle(loader);
+    assert.deepEqual([status.videos, status.captcha, env.reported], [60, false, [true, false]]);
+});
+
 test('a has_more of 0 on a page with comments does not end the list', async () => {
     const env = apiEnv({total: 200, falseEndAt: 100});
     const loader = factory()(env);

@@ -250,7 +250,7 @@ test('batch summary shows progress, pace, and waiting time', () => {
     assert.equal(batchSummary(null), null);
     const summary = batchSummary({state:'running', total:300, done:12, failed:2, pending:286, current:'7312',
         averageMs:100000, waitUntil:120000, now:60000, message:'TikTok is limiting requests; waiting before retrying.'});
-    assert.equal(summary.progress, 'Running · 12 / 300 done · 2 failed · now 7312');
+    assert.equal(summary.progress, 'Running · 12 / 300 done · 2 failed');
     assert.equal(summary.detail, '1 min 40 s per video · ~7 h 56 min left · waiting 1 min 0 s · TikTok is limiting requests; waiting before retrying.');
 });
 

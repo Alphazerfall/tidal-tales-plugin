@@ -322,6 +322,13 @@ function videoCard(item, url) {
         url: url || permalink(item) || `https://www.tiktok.com/@_/video/${item.item_id}`};
 }
 
+// A photo URL Firefox can show: TikTok lists each comment photo as HEIC
+// (".image", which Firefox cannot decode) and, last, as JPEG.
+function displayUrl(value) {
+    const list = value && Array.isArray(value.url_list) ? value.url_list.filter(url => typeof url === 'string') : [];
+    return list.find(url => /\.(jpe?g|png|webp|gif)$/i.test(url.split('?')[0])) || firstUrl(value);
+}
+
 // A video's comments for the comment viewer: threads (top-level comments
 // with their replies, oldest reply first) and totals. Only https media URLs
 // are kept; a reply whose parent was not collected is listed as a thread.
@@ -333,7 +340,8 @@ function commentThreads(items) {
             replyTotal: Number(c.replyCommentTotal) || 0, user: c.uniqueId, parent: c.repliesToId,
             likedByAuthor: Boolean(c.likedByAuthor), pinned: c.pinnedByAuthor,
             gif: c.sticker && https(c.sticker.animatedUrl || c.sticker.url),
-            images: c.images.map(image => https(image.thumbnailUrl || image.url)).filter(Boolean), replies: []};
+            images: (Array.isArray(c.raw.image_list) ? c.raw.image_list : []).map(image => https(displayUrl(image && (image.crop_url || image.origin_url)))).filter(Boolean),
+            replies: []};
     });
     const byId = new Map(comments.map(comment => [comment.id, comment]));
     const threads = [];
@@ -388,7 +396,6 @@ function batchSummary(status) {
     let progress = `${label}${status.name ? ` · ${status.name}` : ''} · ${number(status.done)} / ${number(status.total)} done`;
     if (status.failed) progress += ` · ${number(status.failed)} failed`;
     if (status.skipped) progress += ` · ${number(status.skipped)} skipped (private or deleted)`;
-    if (status.current) progress += ` · now ${status.current}`;
     const parts = [];
     if (status.averageMs) {
         parts.push(`${formatDuration(status.averageMs)} per video`);

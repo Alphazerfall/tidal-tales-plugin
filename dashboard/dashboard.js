@@ -78,7 +78,9 @@ function renderRun() {
     $('run-bar').value = summary.fraction || 0;
     const running = batchStatus.state === 'running';
     $('run-toggle').textContent = running ? 'Pause' : batchStatus.state === 'paused' ? 'Resume' : 'Start';
-    $('run-toggle').disabled = busy || (!running && !batchStatus.pending);
+    // A finished run has nothing to start; the button returns with a new one.
+    $('run-toggle').hidden = !running && !batchStatus.pending;
+    $('run-toggle').disabled = busy;
 }
 
 function renderSelection() {
@@ -89,7 +91,7 @@ function renderSelection() {
     $('run-start').title = batchStatus && batchStatus.state === 'running' ? 'Pause the running run first.' : '';
     for (const [id, element] of elements) {
         element.classList.toggle('selected', selected.has(id));
-        element.querySelector('.pick input').checked = selected.has(id);
+        element.querySelector('.who input').checked = selected.has(id);
     }
 }
 
@@ -100,25 +102,27 @@ function cardElement(card) {
         const image = element.querySelector('img');
         // Cover URLs from TikTok expire; an expired one shows the grey box.
         image.addEventListener('error', () => image.removeAttribute('src'));
-        element.querySelector('.pick input').addEventListener('change', event => {
+        element.querySelector('.who input').addEventListener('change', event => {
             if (event.target.checked) selected.add(card.id); else selected.delete(card.id);
             renderSelection();
         });
         elements.set(card.id, element);
     }
-    element.querySelector('.thumb').href = card.url;
-    element.querySelector('.open-comments').href = `comments.html?video=${encodeURIComponent(card.id)}`;
+    element.querySelector('.thumb').href = `comments.html?video=${encodeURIComponent(card.id)}`;
+    element.querySelector('.open-tiktok').href = card.url;
     const image = element.querySelector('img');
     if (card.cover && image.dataset.cover !== card.cover) { image.dataset.cover = card.cover; image.src = card.cover; }
-    element.querySelector('.who').textContent = `@${card.author || '?'}${card.postedAt ? ` · ${card.postedAt.slice(0, 10)}` : ''}`;
+    element.querySelector('.who span').textContent = `@${card.author || '?'}${card.postedAt ? ` · ${card.postedAt.slice(0, 10)}` : ''}`;
     const desc = element.querySelector('.desc');
     desc.textContent = card.desc || card.id;
     desc.title = card.desc;
-    element.querySelector('.stats').textContent = `${compact(card.plays)} views · ${compact(card.comments)} comments on TikTok`;
+    element.querySelector('.stats').textContent = `${compact(card.plays)} views · ${compact(card.comments)} comments`;
     return element;
 }
 
-const SORTS = {comments: card => card.comments || 0, plays: card => card.plays || 0, postedAt: card => card.postedAt || ''};
+// Descending by key; TikTok's order is the order the videos were stored in,
+// which for a hashtag is the order its page listed them (relevance).
+const SORTS = {rank: card => -card.rank, comments: card => card.comments || 0, plays: card => card.plays || 0, postedAt: card => card.postedAt || ''};
 
 function renderCards() {
     const key = SORTS[$('sort').value];
@@ -129,8 +133,9 @@ function renderCards() {
     renderSelection();
 }
 
-const MEDIA = {complete: ['Video saved', ''], pending: ['Downloading the video…', ''],
-    failed: ['Video download failed', 'problem'], partial: ['Some files failed to download', 'problem'], error: ['Video download failed', 'problem']};
+// Neutral text; only a failed download is marked.
+const MEDIA = {complete: ['video downloaded', ''], pending: ['downloading video…', ''],
+    failed: ['video download failed', 'problem'], partial: ['some files failed', 'problem'], error: ['video download failed', 'problem']};
 const RUN_STATE = {pending: 'Queued', running: 'Loading comments…', done: 'Done', failed: 'Failed', skipped: 'Skipped'};
 
 function renderProgress({comments, media, run}) {
@@ -140,10 +145,9 @@ function renderProgress({comments, media, run}) {
         const bar = element.querySelector('progress');
         bar.hidden = !(got && card.comments);
         if (!bar.hidden) bar.value = Math.min(1, got / card.comments);
-        element.querySelector('.open-comments').hidden = !got;
         element.querySelector('.collected').textContent = got
-            ? `${full(got)} collected${card.comments ? ` · ${Math.min(100, Math.round(100 * got / card.comments))}%` : ''}` : 'No comments collected yet';
-        const [label, tone] = MEDIA[media[card.id]] || ['Metadata only', 'none'];
+            ? `${full(got)} collected${card.comments ? ` (${Math.min(100, Math.round(100 * got / card.comments))}%)` : ''}` : 'No comments collected';
+        const [label, tone] = MEDIA[media[card.id]] || ['metadata only', ''];
         const line = element.querySelector('.media');
         line.textContent = label;
         line.className = `media ${tone}`;
@@ -152,31 +156,23 @@ function renderProgress({comments, media, run}) {
         state.hidden = !item;
         if (item) {
             state.textContent = item.state === 'skipped' && item.reason ? `Skipped (${item.reason})` : RUN_STATE[item.state] || item.state;
-            state.className = `state ${item.state}`;
-            state.title = item.message;
         }
+        // Why a run finished or stopped this video (e.g. how much TikTok
+        // returned), visible rather than only on hover.
+        const note = element.querySelector('.note');
+        note.textContent = item && item.state !== 'running' && item.state !== 'pending' ? item.message : '';
+        note.hidden = !note.textContent;
     }
 }
 
 function renderHeader(stats) {
-    const tiles = [['Videos', stats.media], ['Comments', stats.comments], ['Hashtag candidates', stats.candidates]];
-    $('totals').replaceChildren(...tiles.map(([label, value]) => {
-        const tile = document.createElement('div');
-        tile.className = 'tile';
-        const name = document.createElement('span');
-        name.className = 'tile-label';
-        name.textContent = label;
-        const number = document.createElement('span');
-        number.className = 'tile-value';
-        number.textContent = full(value);
-        tile.append(name, number);
-        return tile;
-    }));
+    $('totals').textContent = [plural(stats.media, 'video'), plural(stats.comments, 'comment'), plural(stats.candidates, 'hashtag candidate')].join(' · ');
     const settings = bg().capture_settings;
     const hint = $('capture-hint');
     hint.textContent = settings && settings.paused ? 'Capture is paused (popup header): searches and runs store nothing until you resume.' :
         settings && !settings.modules.tiktok ? 'Collecting videos is off (popup › Settings): searches find nothing.' : '';
     hint.hidden = !hint.textContent;
+    $('captcha').hidden = bg().captcha_tab == null;
 }
 
 let refreshing = null;
@@ -234,6 +230,7 @@ function startRun() {
 document.addEventListener('DOMContentLoaded', () => {
     $('search-form').addEventListener('submit', toggleSearch);
     $('search-show').addEventListener('click', () => act(() => bg().search_show()));
+    $('captcha-show').addEventListener('click', () => act(() => bg().captcha_show()));
     $('view').addEventListener('change', event => { view = event.target.value; refresh(); });
     $('sort').addEventListener('change', renderCards);
     $('select-all').addEventListener('click', () => { for (const card of cards) selected.add(card.id); renderSelection(); });

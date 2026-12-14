@@ -10,46 +10,45 @@
     <header>
         <img src="../images/logo-comments-48.png" width="32" height="32" alt="">
         <h1>Tidal Tales <span class="edition">Comments</span></h1>
-        <div id="totals" class="tiles" aria-label="Collection totals"></div>
+        <p id="totals" class="totals"></p>
     </header>
+    <p id="captcha" class="notice warn" role="alert" hidden>TikTok shows a captcha, so loading waits. Solve it in the TikTok tab; loading continues by itself. <button id="captcha-show" class="secondary">Show the captcha</button></p>
     <p id="capture-hint" class="notice warn" hidden></p>
     <div id="message" class="notice" role="status" aria-live="polite" hidden></div>
 
-    <div class="panels">
-        <section class="panel" aria-labelledby="search-title">
-            <h2 id="search-title">Find videos by hashtag</h2>
-            <form id="search-form" class="row">
-                <input id="search-tag" type="search" placeholder="#bundestag" spellcheck="false" aria-label="Hashtag">
-                <label class="muted">Max <input id="search-max" type="number" min="0" step="1" placeholder="All" aria-label="Maximum number of videos"></label>
-                <button id="search-toggle" class="primary">Find videos</button>
-            </form>
-            <p id="search-status" class="line" aria-live="polite">TikTok's hashtag page opens in a background tab and is scrolled; its videos appear below.</p>
-            <button id="search-show" class="quiet" hidden>Show the TikTok tab</button>
-        </section>
-
-        <section id="run-panel" class="panel" aria-labelledby="run-title" hidden>
-            <h2 id="run-title">Collection run</h2>
-            <p id="run-progress" class="line strong"></p>
-            <progress id="run-bar" max="1" aria-label="Videos processed"></progress>
-            <p id="run-detail" class="line muted"></p>
-            <div class="row">
-                <button id="run-toggle" class="quiet">Pause</button>
-                <button id="run-folder" class="quiet">Open run folder</button>
-            </div>
-        </section>
-    </div>
+    <section id="run-panel" class="box run" aria-labelledby="run-title" hidden>
+        <h2 id="run-title">Collection run</h2>
+        <p id="run-progress" class="line strong"></p>
+        <progress id="run-bar" max="1" aria-label="Videos processed"></progress>
+        <p id="run-detail" class="line muted"></p>
+        <div class="row">
+            <button id="run-toggle" class="secondary">Pause</button>
+            <button id="run-folder" class="secondary">Open run folder</button>
+        </div>
+    </section>
+    <section class="box search" aria-labelledby="search-title">
+        <h2 id="search-title">Find videos by hashtag</h2>
+        <form id="search-form" class="row">
+            <input id="search-tag" type="search" placeholder="#bundestag" spellcheck="false" aria-label="Hashtag">
+            <label class="muted">Max <input id="search-max" type="number" min="0" step="1" placeholder="All" aria-label="Maximum number of videos"></label>
+            <button id="search-toggle" class="primary">Find videos</button>
+        </form>
+        <p id="search-status" class="line" aria-live="polite">TikTok's hashtag page opens in a background tab and is scrolled; its videos appear below.</p>
+        <button id="search-show" class="secondary" hidden>Show the TikTok tab</button>
+    </section>
 
     <section aria-label="Videos">
         <div class="toolbar">
             <label>Show <select id="view" aria-label="Which videos to show"></select></label>
             <label>Sort <select id="sort">
+                <option value="rank">TikTok's order</option>
                 <option value="comments">Most comments</option>
                 <option value="plays">Most views</option>
                 <option value="postedAt">Newest</option>
             </select></label>
             <span id="shown" class="muted"></span>
             <span class="spacer"></span>
-            <button id="select-all" class="quiet">Select all shown</button>
+            <button id="select-all" class="link">Select all shown</button>
         </div>
         <div id="grid" class="grid"></div>
         <p id="empty" class="muted empty" hidden>No videos here yet. Find videos by hashtag above, or open TikTok videos while capture is on.</p>
@@ -57,7 +56,7 @@
 
     <div id="selection-bar" class="selection-bar" role="region" aria-label="Selected videos" hidden>
         <strong id="selected-count"></strong>
-        <button id="select-none" class="quiet">Clear</button>
+        <button id="select-none" class="link">Clear</button>
         <span class="spacer"></span>
         <input id="run-name" type="text" spellcheck="false" placeholder="Run name, e.g. afd-dez-2026" aria-label="Run name, also its folder name in Downloads">
         <button id="run-start" class="primary" disabled>Collect comments</button>
@@ -65,19 +64,16 @@
 
     <template id="card-template">
         <article class="card">
-            <a class="thumb" target="_blank" rel="noopener" aria-label="Open on TikTok"><img loading="lazy" alt=""></a>
-            <label class="pick"><input type="checkbox"> Select</label>
-            <p class="state" hidden></p>
+            <a class="thumb" aria-label="Open the video with its comments"><img loading="lazy" alt=""></a>
             <div class="meta">
-                <p class="who"></p>
+                <label class="who"><input type="checkbox" aria-label="Select this video"> <span></span></label>
                 <p class="desc"></p>
                 <p class="stats"></p>
-                <div class="progress">
-                    <p class="collected"></p>
-                    <progress max="1" hidden></progress>
-                    <p class="media"></p>
-                </div>
-                <a class="open-comments" target="_blank" hidden>Read comments →</a>
+                <progress max="1" hidden></progress>
+                <p class="collected"></p>
+                <p class="status"><span class="state" hidden></span><span class="media"></span></p>
+                <p class="note" hidden></p>
+                <a class="open-tiktok" target="_blank" rel="noopener">TikTok ↗</a>
             </div>
         </article>
     </template>

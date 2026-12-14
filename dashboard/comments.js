@@ -36,7 +36,7 @@ function media(url, alt) {
     image.loading = 'lazy';
     image.alt = alt;
     image.src = url;
-    image.addEventListener('error', () => image.replaceWith(element('span', 'muted', `[${alt}, link expired]`)));
+    image.addEventListener('error', () => image.replaceWith(element('span', 'muted', `[${alt} could not be loaded; TikTok's links expire after a while]`)));
     return image;
 }
 
@@ -91,31 +91,45 @@ function render() {
     $('more').hidden = list.length <= shown;
     $('message').hidden = list.length > 0;
     $('message').textContent = threads.length ? 'No comments match.' : 'No comments collected for this video yet.';
-    $('time-chip').hidden = !timeRange;
-    if (timeRange) $('time-chip').textContent = `${timeRange.label}  ✕`;
+    $('time-filter').hidden = !timeRange;
+    if (timeRange) $('time-filter').firstElementChild.textContent = `Only comments from ${timeRange.label}.`;
     for (const bar of document.querySelectorAll('#timeline .bar')) {
         bar.classList.toggle('dim', Boolean(timeRange) && Number(bar.dataset.start) !== timeRange.from);
     }
 }
 
-function tile(label, value, sub) {
-    const node = element('div', 'tile');
-    node.append(element('span', 'tile-label', label), element('span', 'tile-value', value));
-    if (sub) node.append(element('span', 'tile-sub', sub));
+// "11,863 comments": the number in bold, the label after it.
+function figure(value, label) {
+    const node = element('span', 'figure');
+    node.append(element('strong', '', value), ` ${label}`);
     return node;
 }
 
-function renderVideo(video, stats, id) {
+function renderVideo(video, stats, id, run) {
     $('video-link').href = video ? video.url : `https://www.tiktok.com/@_/video/${id}`;
-    if (video && video.cover) $('video-cover').src = video.cover;
-    $('video-cover').addEventListener('error', () => $('video-cover').removeAttribute('src'));
+    if (video && video.cover) $('player').poster = video.cover;
+    loadVideo(id);
+    $('run-note').textContent = run && run.message ? `Last collection run: ${run.message}` : '';
+    $('run-note').hidden = !$('run-note').textContent;
     $('video-who').textContent = video ? `@${video.author || '?'}${video.postedAt ? ` · ${video.postedAt.slice(0, 10)}` : ''}` : `Video ${id} (not captured itself)`;
     $('video-desc').textContent = video ? video.desc : '';
     document.title = `Comments · @${video && video.author || id}`;
     $('stats').replaceChildren(
-        tile('Comments', full(stats.comments), video && video.comments ? `of ~${full(video.comments)} on TikTok` : ''),
-        tile('Replies', full(stats.replies)), tile('Commenters', full(stats.commenters)),
-        tile('GIFs', full(stats.gifs)), tile('With photos', full(stats.photos)));
+        figure(full(stats.comments), `comments collected${video && video.comments ? ` of ~${full(video.comments)}` : ''}`),
+        figure(full(stats.replies), 'of them replies'), figure(full(stats.commenters), 'commenters'),
+        figure(full(stats.gifs), 'GIFs'), figure(full(stats.photos), 'with photos'));
+}
+
+// The video file comes from TikTok through the background page (see
+// video_file in zs-background.js); it plays as a local blob.
+async function loadVideo(id) {
+    try {
+        const blob = await browser.extension.getBackgroundPage().zeeschuimer.video_file(id);
+        $('player').src = URL.createObjectURL(blob);
+        $('player-note').hidden = true;
+    } catch (error) {
+        $('player-note').textContent = `The video could not be loaded: ${error && error.message || error} Open it on TikTok instead.`;
+    }
 }
 
 // ---- Timeline: one column per bucket, one series, so no legend. ----
@@ -136,10 +150,10 @@ function bucketLabel(start, unit, short = false) {
     return short ? iso.slice(5, 10) : `${iso.slice(0, 10)} to ${isoMinute(start + unit - 1).slice(0, 10)}`;
 }
 
-// A round axis top with four integer steps.
+// A round axis top with four integer steps (9,703 → 10,000, not 20,000).
 function niceMax(value) {
     const step = Math.max(1, 10 ** Math.floor(Math.log10(value / 4)));
-    return [1, 2, 5, 10].map(m => m * step * 4).find(top => top >= value);
+    return [1, 2, 2.5, 5, 10].filter(m => Number.isInteger(m * step)).map(m => m * step * 4).find(top => top >= value);
 }
 
 function showTooltip(target, value, label) {
@@ -273,7 +287,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     threads = data.threads;
-    renderVideo(data.video, data.stats, id);
+    renderVideo(data.video, data.stats, id, data.run);
     timeline = commentTimeline(allComments().map(comment => comment.time));
     $('charts').hidden = !threads.length;
     if (data.stats.first != null) {
