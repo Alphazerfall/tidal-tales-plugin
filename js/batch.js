@@ -201,6 +201,7 @@ Object.assign(zeeschuimer, {
             now: () => Date.now(), path: () => new URL(item.url).pathname,
             videoId: () => item.videoId, hashtag: () => null, pageCommentCount: () => null,
             fetchPage: (path, params) => this.direct_get({path, params}, page),
+            known: videoId => this.known_comments(videoId),
             apiDelay: () => 300 + Math.random() * 400,
             sleep: ms => this.sleep(ms)
         };
@@ -236,9 +237,11 @@ Object.assign(zeeschuimer, {
             endedAt: Date.now(), video: Boolean(video), mode: status && status.mode || null,
             comments: status && status.comments || 0, replies: status && status.replies || 0,
             saved: status && status.saved || 0, total: status && status.total || null,
-            message: status && status.message || ''
+            // The loader's last error says why (TikTok's answer), for the report.
+            message: status ? [status.message, status.lastError].filter(Boolean).join(' ') : ''
         });
-        if (status && status.restricted) { item.state = 'skipped'; return; }
+        // Private or deleted: the real cause, not "failed".
+        if (status && status.skipped) { item.state = 'skipped'; item.reason = status.skipped; return; }
         const refused = /stopped answering/.test(item.message) || /^Could not process/.test(item.message);
         if (!refused) {
             item.state = video ? 'done' : 'failed';

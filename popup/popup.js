@@ -215,7 +215,8 @@ function loaderSummary(status) {
     const number = value => new Intl.NumberFormat().format(Number(value) || 0);
     const loaded = (status.comments || 0) + (status.replies || 0);
     const elapsed = Math.max(0, (status.endedAt || status.now || Date.now()) - status.startedAt);
-    const perMinute = elapsed > 0 ? loaded / (elapsed / 60000) : 0;
+    // Comments stored by earlier runs count as loaded, but not toward the pace.
+    const perMinute = elapsed > 0 ? (loaded - (status.known || 0)) / (elapsed / 60000) : 0;
     const mode = {api: 'Direct', scroll: 'Scrolling'}[status.mode] || 'Starting';
     if (status.job === 'hashtag') {
         const videos = status.videos || 0;
@@ -326,7 +327,7 @@ function batchSummary(status) {
     const label = {ready: 'Ready', running: 'Running', paused: 'Paused', done: 'Done'}[status.state] || status.state;
     let progress = `${label} · ${number(status.done)} / ${number(status.total)} done`;
     if (status.failed) progress += ` · ${number(status.failed)} failed`;
-    if (status.skipped) progress += ` · ${number(status.skipped)} private, skipped`;
+    if (status.skipped) progress += ` · ${number(status.skipped)} skipped (private or deleted)`;
     if (status.current) progress += ` · now ${status.current}`;
     const parts = [];
     if (status.averageMs) {

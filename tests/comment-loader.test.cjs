@@ -317,3 +317,14 @@ test('visible comment counts are parsed in English and German formats', () => {
     assert.deepEqual(['1308', '1.308', '14.1K', '1,2 Tsd.', '2 Mio.', '1308 Kommentare', ''].map(parse),
         [1308, 1308, 14100, 1200, 2000000, 1308, null]);
 });
+
+test('reply threads already stored are not requested again', async () => {
+    const env = apiEnv({total: 120, replies: 60});
+    // Thread "0" is complete in the database from an earlier, interrupted run.
+    env.known = async () => ({top: ['0'], replies: {'0': Array.from({length: 60}, (_, i) => `0-r${i}`)}});
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    const status = await settle(loader);
+    assert.equal(env.requests.some(([path, params]) => path.endsWith('/reply/') && params.comment_id === '0'), false);
+    assert.deepEqual([status.comments, status.replies, status.known, status.message], [120, 40 * 60, 61, 'All comments loaded.']);
+});

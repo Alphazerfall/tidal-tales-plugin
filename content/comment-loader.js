@@ -49,7 +49,11 @@
     // cached by TikTok and includes comments it no longer serves.
     const COMPLETE_SHARE = 0.98;
     const REFUSED = 'TikTok stopped answering (rate limit or captcha). Wait a while, then start again.';
-    const RESTRICTED = 'Skipped: TikTok marks this post or its author as private or friends-only.';
+    const SKIPPED = {
+        private: 'Skipped: TikTok marks this post or its author as private or friends-only.',
+        // Probed: TikTok's video page answers 10204 for a deleted or unknown ID.
+        deleted: 'Skipped: TikTok says this video does not exist (deleted, or a wrong ID).'
+    };
 
     // Scroll rounds without new comments before the list counts as finished. A
     // captcha or rate limit also looks like a stall, so the message says so.
@@ -152,6 +156,21 @@
             }
         }
 
+        function skip(why) {
+            update({skipped: why});
+            return finish('done', SKIPPED[why]);
+        }
+
+        // Comments of this video already in the database: {top: [cid],
+        // replies: {parentCid: [cid]}}.
+        function seed(known) {
+            if (!known) return;
+            for (const cid of known.top || []) topIds.add(String(cid));
+            for (const [parent, cids] of Object.entries(known.replies || {})) for (const cid of cids) thread(parent).add(String(cid));
+            const replies = [...threads.values()].reduce((sum, ids) => sum + ids.size, 0);
+            update({comments: topIds.size, replies, known: topIds.size + replies});
+        }
+
         function stopState(reason) {
             return reason === 'Stopped.' ? 'stopped' : 'done';
         }
@@ -193,13 +212,16 @@
         // short, a second pass re-reads the list (new or reordered comments)
         // and every reply thread that returned fewer replies than announced.
         async function runApi(videoId, first, options, startPath) {
-            let reason = await walkComments(videoId, first, options, startPath, () => true);
+            // Threads already complete (from earlier runs, or the reply preview
+            // TikTok embeds) are not requested again: a retried large video
+            // resumes instead of starting over.
+            const missing = (parentId, expected) => thread(parentId).size < expected;
+            let reason = await walkComments(videoId, first, options, startPath, missing);
             if (!reason && options.includeReplies && options.max === Infinity && incomplete()) {
                 update({pass: 2, message: 'Checking for comments missed in the first pass…'});
                 await env.sleep(env.apiDelay());
                 const again = await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE});
-                reason = again ? await walkComments(videoId, again, options, startPath,
-                    (parentId, expected) => thread(parentId).size < expected) : REFUSED;
+                reason = again ? await walkComments(videoId, again, options, startPath, missing) : REFUSED;
             }
             if (reason) return finish(stopState(reason), reason);
             if (!incomplete()) return finish('done', 'All comments loaded.');
@@ -299,15 +321,20 @@
                 try {
                     const page = await env.fetchPage(env.path().match(VIDEO_PAGE)[0], {});
                     if (page && page.text) countSaved(page);
-                    const item = rehydratedItem(page.text.match(REHYDRATION)[1], videoId);
-                    if (item) {
-                        if (restricted(item)) {
-                            update({restricted: true});
-                            return finish('done', RESTRICTED);
-                        }
+                    const detail = videoDetail(page.text.match(REHYDRATION)[1]);
+                    const code = Number(detail.statusCode) || 0;
+                    if (code === 10204) return skip('deleted');
+                    // Other codes (region blocks, for example) are not mapped
+                    // yet; TikTok's own words go into the status.
+                    if (code) update({lastError: `TikTok's video page: status ${code}${detail.statusMsg ? ` (${detail.statusMsg})` : ''}.`});
+                    const item = detail.itemInfo && detail.itemInfo.itemStruct;
+                    if (item && String(item.id) === videoId) {
+                        if (restricted(item)) return skip('private');
                         update({total: commentCount(item)});
                     }
                 } catch (_) { /* optional */ }
+                // What earlier runs stored counts as loaded; see `missing` in runApi.
+                if (env.known) seed(await env.known(videoId).catch(() => null));
                 if (!status.total) update({total: env.pageCommentCount(videoId)});
             }
             const first = videoId ? await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE}) : null;
@@ -329,7 +356,7 @@
             runPath = env.path();
             status = {state: 'running', job: env.hashtag() ? 'hashtag' : 'comments', mode: null, videoId: env.videoId(),
                 hashtag: env.hashtag(), videos: 0, comments: 0, replies: 0, total: null,
-                saved: 0, requests: 0, retries: 0, startedAt: env.now(), endedAt: null, lastError: null, message: 'Starting…'};
+                saved: 0, known: 0, requests: 0, retries: 0, startedAt: env.now(), endedAt: null, lastError: null, message: 'Starting…'};
             topIds = new Set();
             threads = new Map();
             run(message.options || {}, runPath)
@@ -365,6 +392,7 @@
     // so a live failure can be diagnosed (HTTP error, empty body, error code).
     function refusal(page, data, code) {
         if (!page) return 'no response';
+        if (page.cooldownUntil) return 'not sent: TikTok refused a request (HTTP 403/429) a moment ago, so requests pause for a few minutes';
         if (page.status >= 400) return `HTTP ${page.status}`;
         if (!page.text) return 'empty response';
         if (!data || typeof data !== 'object') return 'not JSON';
@@ -382,8 +410,11 @@
 
     // The video described by a page's rehydration JSON, if it is `videoId`
     // (TikTok switches videos without reloading the page).
+    function videoDetail(json) {
+        return JSON.parse(json).__DEFAULT_SCOPE__['webapp.video-detail'];
+    }
     function rehydratedItem(json, videoId) {
-        const item = JSON.parse(json).__DEFAULT_SCOPE__['webapp.video-detail'].itemInfo.itemStruct;
+        const item = videoDetail(json).itemInfo.itemStruct;
         return String(item.id) === videoId ? item : null;
     }
 
@@ -467,6 +498,7 @@
             // answers unsigned requests without a session but refuses unsigned
             // ones that carry the browser's TikTok cookies.
             fetchPage: (path, params) => browser.runtime.sendMessage({type: 'tidal-direct-get', path, params}),
+            known: videoId => browser.runtime.sendMessage({type: 'tidal-known-comments', videoId}),
             counts: () => ({comments: all(SELECTORS.topComment).length, replies: all(SELECTORS.reply).length,
                 videos: all(SELECTORS.hashtagVideo).length}),
             openComments() {

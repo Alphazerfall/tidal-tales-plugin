@@ -279,6 +279,10 @@ window.zeeschuimer = {
     // cookies. A redirect is followed as long as it stays on TikTok.
     VIDEO_PAGE: /^\/@[\w.]+\/(?:video|photo)\/\d+$/,
     DIRECT_TIMEOUT_MS: 15000,
+    // After an HTTP 403/429 every loader (tabs, auto-load, batch) holds its
+    // direct requests for a while instead of each hammering on.
+    DIRECT_COOLDOWN_MS: 5 * 60 * 1000,
+    direct_cooldown_until: 0,
     // The page is stored here, as if the tab had loaded it: the response
     // listener ignores requests without a tab, so it never sees this one.
     async direct_get(message, tab) {
@@ -291,15 +295,30 @@ window.zeeschuimer = {
         for (const [key, value] of Object.entries(params)) {
             if (/^[A-Za-z_]+$/.test(key) && ['string', 'number'].includes(typeof value)) url.searchParams.set(key, String(value));
         }
+        if (Date.now() < this.direct_cooldown_until) return {url: url.href, status: 429, text: '', stored: 0, cooldownUntil: this.direct_cooldown_until};
         const response = await fetch(url.href, {credentials: videoPage ? 'include' : 'omit',
             redirect: videoPage ? 'follow' : 'error', signal: AbortSignal.timeout(this.DIRECT_TIMEOUT_MS)});
         if (videoPage && this.platform_for_url(response.url || url.href) !== 'tiktok.com') {
             throw new Error(`The video page redirected away from TikTok: ${response.url}`);
         }
+        if ([403, 429].includes(response.status)) this.direct_cooldown_until = Date.now() + this.DIRECT_COOLDOWN_MS;
         // An error status keeps its code (for the status line) but no body.
         const text = response.ok ? await response.text() : '';
         const stored = text ? await this.enqueue(() => this.parse_request(text, tab.url, url.href, tab.id)) : 0;
         return {url: url.href, status: response.status, text, stored};
+    },
+    // Comment IDs of a video already stored, for the loader to skip reply
+    // threads it already has: {top: [cid], replies: {parentCid: [cid]}}.
+    async known_comments(videoId) {
+        const rows = await db.items.where('data.aweme_id').equals(String(videoId)).toArray();
+        const known = {top: [], replies: {}};
+        for (const {data} of rows) {
+            if (!data || data._tt_type !== 'comment' || data.cid == null) continue;
+            const parent = data.reply_id != null && String(data.reply_id) !== '0' ? String(data.reply_id) : null;
+            if (parent) (known.replies[parent] = known.replies[parent] || []).push(String(data.cid));
+            else known.top.push(String(data.cid));
+        }
+        return known;
     },
     // The loader runs inside the TikTok tab; injecting it again is a no-op
     // that only returns its status.
@@ -358,6 +377,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
     // Only the extension's own loader, running in a TikTok tab.
     if (!message || sender.id !== browser.runtime.id || !sender.tab) return undefined;
     if (message.type === 'tidal-direct-get') return zeeschuimer.direct_get(message, sender.tab);
+    if (message.type === 'tidal-known-comments') return zeeschuimer.known_comments(message.videoId);
     return undefined;
 });
 browser.tabs.onRemoved.addListener(tabId => {

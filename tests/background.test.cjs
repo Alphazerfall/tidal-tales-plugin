@@ -207,8 +207,13 @@ test('direct requests go out without cookies, only to known TikTok endpoints',as
     // Only the extension's loader in a tab may ask.
     assert.equal(send({type:'tidal-direct-get',path:'/api/comment/list/'},{id:'self'}),undefined);
     assert.equal(calls.length,1);
-    context.fetch=async()=>({ok:false,status:403,text:async()=>'denied'});
-    assert.deepEqual([(await send({type:'tidal-direct-get',path:'/api/comment/list/'})).status,(await send({type:'tidal-direct-get',path:'/api/comment/list/'})).text],[403,'']);
+    let refusals=0;
+    context.fetch=async()=>{refusals++;return {ok:false,status:403,text:async()=>'denied'};};
+    assert.deepEqual(JSON.parse(JSON.stringify(await send({type:'tidal-direct-get',path:'/api/comment/list/'}))).status,403);
+    // A 403/429 starts a shared cool-down: the next request is not sent at all.
+    const held=await send({type:'tidal-direct-get',path:'/api/comment/list/'});
+    assert.deepEqual([held.status,held.text,refusals,held.cooldownUntil>Date.now()],[429,'',1,true]);
+    zs.direct_cooldown_until=0;
     // A video's public page goes out as it is, without API parameters.
     context.fetch=async(url,init)=>{calls.push([url,init]);return {ok:true,status:200,text:async()=>'<html></html>'};};
     assert.equal((await send({type:'tidal-direct-get',path:'/@_/video/700',params:{aid:'x'}})).url,'https://www.tiktok.com/@_/video/700');
@@ -415,4 +420,26 @@ test('the toolbar badge shows batch progress, red when paused',async()=>{
     assert.deepEqual([badge.text,badge.color],['2/2','#c62828']);
     zs.batch.items[1].state='done';zs.batch.state='done';await zs.batch_save();
     assert.equal(badge.text,'✓');
+});
+test('deleted videos are skipped with their cause; other TikTok codes are reported',async()=>{
+    const {zs,context}=harness();await zs.ready;await zs.batch_ready;
+    vm.runInContext(fs.readFileSync('modules/tiktok.js','utf8'),context);
+    zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];
+    context.AbortSignal={timeout:()=>null};
+    const detail=(id,code,msg)=>`<script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify({__DEFAULT_SCOPE__:{'webapp.video-detail':{statusCode:code,statusMsg:msg}}})}</script>`;
+    const requested=[];
+    context.fetch=async url=>{const {pathname}=new URL(url);requested.push(pathname);
+        const body=pathname==='/@_/video/111'?detail('111',10204,"item doesn't exist"):pathname==='/@_/video/222'?detail('222',10216,'blocked'):
+            JSON.stringify({status_code:0,comments:[],has_more:0,cursor:0,total:0});
+        return {ok:true,status:200,text:async()=>body};};
+    await zs.batch_load('111\n222');
+    await zs.batch_start();await zs.batch_run;
+    const [deleted,blocked]=zs.batch.items;
+    assert.deepEqual([deleted.state,deleted.reason],['skipped','deleted']);
+    assert.match(deleted.message,/does not exist/);
+    // Not mapped: TikTok's code and words reach the report; comments are still tried.
+    assert.equal(blocked.state,'failed');
+    assert.match(blocked.message,/status 10216 \(blocked\)/);
+    assert.ok(requested.includes('/api/comment/list/'));
+    assert.equal(requested.filter(path=>path==='/@_/video/111').length,1);
 });
