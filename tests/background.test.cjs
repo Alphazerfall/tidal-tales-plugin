@@ -6,6 +6,9 @@ const fs = require('node:fs');
 const videoPage=item=>`<html><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify({__DEFAULT_SCOPE__:{'webapp.video-detail':{itemInfo:{itemStruct:item}}}})}</script></html>`;
 function harness(options={}) {
     const tables = options.tables || {};
+    const get=(r,key)=>key.split('.').reduce((v,k)=>v==null?v:v[k],r);
+    // A compound index '[a+b.c]': the row's key, or null when a part is missing.
+    const compound=index=>r=>{const parts=index.slice(1,-1).split('+').map(k=>get(r,k));return parts.every(v=>v!=null)?parts:null;};
     function table(name) {
         const rows = tables[name] ? tables[name].rows : [];
         return {rows, async get(key) { return rows.find(r => r.key === key); },
@@ -16,30 +19,33 @@ function harness(options={}) {
             async clear() { rows.length=0; },
             toCollection() { return {async modify(fn) { rows.forEach(fn); }}; },
             async count() { return rows.length; },
-            // where({a,b}), where('data.x').equals(v)/anyOf([..]); orderBy('[a+b]').keys() for compound indexes.
+            // where({a,b}), where('data.x').equals(v)/anyOf([..]), where('[a+b]').between([x,min],[x,max]);
+            // orderBy('[a+b]').keys()/uniqueKeys() for compound indexes.
             where(query) {
-                const get=(r,key)=>key.split('.').reduce((v,k)=>v==null?v:v[k],r);
                 const collection=predicate=>({
                     filter(fn) { const prev=predicate; predicate=r=>prev(r)&&fn(r); return this; },
                     async first() { if(options.beforeFirst) await options.beforeFirst(name); return rows.find(predicate); },
                     async toArray() { return rows.filter(predicate); },
                     async count() { return rows.filter(predicate).length; }
                 });
-                if(typeof query==='string') return {equals:v=>collection(r=>get(r,query)===v), anyOf:vs=>collection(r=>vs.includes(get(r,query)))};
+                if(typeof query==='string') return {equals:v=>collection(r=>get(r,query)===v), anyOf:vs=>collection(r=>vs.includes(get(r,query))),
+                    between:lo=>collection(r=>{const key=compound(query)(r);return key!=null&&key[0]===lo[0];})};
                 return collection(r=>Object.entries(query).every(([k,v])=>r[k]===v));
             },
-            orderBy(index) { const keys=index.slice(1,-1).split('+'), has=r=>keys.every(k=>r[k]!=null);
-                return {async keys() { return rows.filter(has).map(r=>keys.map(k=>r[k])); }, async toArray() { return rows.filter(has); }}; }
+            orderBy(index) { const key=compound(index), keys=()=>rows.map(key).filter(k=>k!=null);
+                return {async keys() { return keys(); }, async toArray() { return rows.filter(r=>key(r)!=null); },
+                    async uniqueKeys() { return [...new Map(keys().map(k=>[JSON.stringify(k),k])).values()]; }}; }
         };
     }
-    class Dexie { constructor() { for(const name of ['items','nav','settings']) this[name]=tables[name]=table(name); }
+    class Dexie { static minKey=-Infinity; static maxKey=[[]]; constructor() { for(const name of ['items','nav','settings']) this[name]=tables[name]=table(name); }
         version(){return {stores(){}};} async transaction(...args){ return args.at(-1)(); } }
     let filter, beforeRequestListener, messageListener;
-    const downloads=[], injected=[], texts={}, badge={};
+    const downloads=[], injected=[], texts={}, badge={}, opened=[];
     const context={Dexie, console, navigator:{userAgent:'test'}, TextDecoder, URL,
         tidalStorage:{async save(row){downloads.push(row);return {download_status:'complete',local_files:[]};},
             async saveText(filename,text){texts[filename]=text;return {status:options.saveTextStatus||'complete'};}},
         browser:{tabs:{get:async()=>({url:options.tabUrl||'https://www.tiktok.com/'}),onRemoved:{addListener(){}},
+                create:async details=>{opened.push(details.url);return {id:7};},
                 onUpdated:{addListener(){},removeListener(){}},
                 executeScript:async(tabId,details)=>{injected.push([tabId,details]);return [{state:'running'}];}},
             browserAction:{setBadgeText({text}){badge.text=text;},setBadgeBackgroundColor({color}){badge.color=color;}},
@@ -48,7 +54,7 @@ function harness(options={}) {
             webNavigation:{onCommitted:{addListener(){}},onHistoryStateUpdated:{addListener(){}}}}};
     context.window=context; vm.createContext(context);
     for(const file of ['js/exports.js','js/zs-background.js','content/comment-loader.js','js/batch.js']) vm.runInContext(fs.readFileSync(file,'utf8'),context);
-    return {zs:context.zeeschuimer,tables,downloads,injected,texts,badge,context,getFilter:()=>filter,
+    return {zs:context.zeeschuimer,tables,downloads,injected,texts,badge,opened,context,getFilter:()=>filter,
         getBeforeRequestListener:()=>beforeRequestListener,getMessageListener:()=>messageListener};
 }
 test('navigation index increments and ignores subframes',async()=>{
@@ -489,4 +495,34 @@ test('a batch video runs as long as it progresses and stops when it stalls',asyn
         assert.ok(polls>20&&polls<30,`polls ${polls}`);
         assert.match(item.message,/No progress for 0\.0833/);
     } finally { ContextDate.now=realNow; }
+});
+
+test('dashboard lists a hashtag\'s videos and counts each video\'s unique comments',async()=>{
+    const {zs,tables}=harness();await zs.ready;
+    const row=(item_id,extra)=>tables.items.rows.push({id:tables.items.rows.length+1,item_id,source_platform:'tiktok.com',timestamp_collected:1,...extra});
+    const video=(id,extra={})=>row(id,{data:{id,_tt_type:'video',desc:'d'+id,author:{uniqueId:'a'},stats:{commentCount:10},
+        video:{cover:id==='2'?'javascript:x':'https://p16.example/c.jpg'}},download_status:'not_applicable',candidate_hashtag:'afd',...extra});
+    video('1');video('2');video('3',{candidate_hashtag:'cdu'});
+    row('1',{data:{id:'1',_tt_type:'video',author:{uniqueId:'a'}},download_status:'complete'});
+    // c1 was stored twice (a re-run); c2 belongs to video 2.
+    for(const [cid,aweme_id] of [['c1','1'],['c1','1'],['c3','1'],['c2','2']]) row(cid,{data:{_tt_type:'comment',aweme_id,cid},download_status:'not_applicable'});
+    assert.deepEqual(JSON.parse(JSON.stringify(await zs.dashboard_hashtags())),[{tag:'afd',videos:2},{tag:'cdu',videos:1}]);
+    const cards=JSON.parse(JSON.stringify(await zs.dashboard_videos({tag:'afd'})));
+    assert.deepEqual(cards.map(card=>[card.id,card.author,card.comments,card.cover,card.url]),[
+        ['1','a',10,'https://p16.example/c.jpg','https://www.tiktok.com/@a/video/1'],['2','a',10,'','https://www.tiktok.com/@a/video/2']]);
+    await zs.batch_load('1\n9');
+    assert.deepEqual(JSON.parse(JSON.stringify(await zs.dashboard_videos({run:true}))).map(card=>[card.id,card.url]),
+        [['1','https://www.tiktok.com/@a/video/1'],['9','https://www.tiktok.com/@_/video/9']]);
+    const progress=JSON.parse(JSON.stringify(await zs.dashboard_progress(['1','2','9'])));
+    assert.deepEqual([progress.comments,progress.media,progress.run['9'].state],[{1:2,2:1},{1:'complete'},'pending']);
+});
+
+test('a dashboard search scrolls the hashtag page in a background tab',async()=>{
+    const {zs,opened,injected}=harness();await zs.ready;
+    zs.sleep=async()=>{};zs.wait_for_tab_load=()=>async()=>{};
+    await assert.rejects(zs.search_start('two words'),/Enter one hashtag/);
+    await zs.search_start(' #Bundestag ','50');
+    assert.deepEqual(opened,['https://www.tiktok.com/tag/bundestag']);
+    assert.match(injected.at(-1)[1].code,/"action":"start".*"max":50/);
+    assert.equal((await zs.search_status()).tag,'bundestag');
 });

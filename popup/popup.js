@@ -215,13 +215,6 @@ function loaderCommand(message) {
     return background().loader_command(loaderTab.id, message);
 }
 
-function formatDuration(ms) {
-    const seconds = Math.max(0, Math.round(ms / 1000));
-    const minutes = Math.floor(seconds / 60);
-    if (minutes >= 60) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
-    return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
-}
-
 // Two status lines: what was loaded (and saved), and how fast. "Saved" counts
 // items the database accepted, including the video itself and embedded
 // replies, so it can exceed the loaded count; far below it means a problem.
@@ -342,26 +335,6 @@ function background() {
     return browser.extension.getBackgroundPage().zeeschuimer;
 }
 
-// Two lines for the batch: progress, then pace and the latest message.
-function batchSummary(status) {
-    if (!status) return null;
-    const number = value => new Intl.NumberFormat().format(Number(value) || 0);
-    const label = {ready: 'Ready', running: 'Running', paused: 'Paused', done: 'Done'}[status.state] || status.state;
-    let progress = `${label}${status.name ? ` · ${status.name}` : ''} · ${number(status.done)} / ${number(status.total)} done`;
-    if (status.failed) progress += ` · ${number(status.failed)} failed`;
-    if (status.skipped) progress += ` · ${number(status.skipped)} skipped (private or deleted)`;
-    if (status.current) progress += ` · now ${status.current}`;
-    const parts = [];
-    if (status.averageMs) {
-        parts.push(`${formatDuration(status.averageMs)} per video`);
-        if (status.state === 'running' && status.pending) parts.push(`~${formatDuration(status.averageMs * status.pending)} left`);
-    }
-    if (status.waitUntil && status.waitUntil > status.now) parts.push(`waiting ${formatDuration(status.waitUntil - status.now)}`);
-    if (status.message) parts.push(status.message);
-    const fraction = status.total ? (status.done + status.failed + (status.skipped || 0)) / status.total : null;
-    return {progress, detail: parts.join(' · '), fraction};
-}
-
 function renderBatch() {
     const summary = batchSummary(batchStatus);
     for (const [id, text] of [['batch-status', summary && summary.progress], ['batch-detail', summary && summary.detail]]) {
@@ -448,6 +421,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('batch-load').addEventListener('click', loadBatch);
     document.getElementById('batch-toggle').addEventListener('click', toggleBatch);
     document.getElementById('batch-folder').addEventListener('click', openRunFolder);
+    document.getElementById('open-dashboard').addEventListener('click', async () => {
+        await browser.tabs.create({url: browser.runtime.getURL('dashboard/dashboard.html')});
+        window.close();
+    });
     document.getElementById('pause-capture').addEventListener('click', () => {
         if (captureSettings) saveCaptureSettings({paused: !captureSettings.paused});
     });

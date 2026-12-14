@@ -228,18 +228,54 @@ Object.assign(zeeschuimer, {
     },
 
     async batch_open(url) {
+        this.batch.tabId = await this.open_tab(this.batch.tabId, url);
+        return this.batch.tabId;
+    },
+
+    // Loads `url` in tab `tabId` if it still exists, else in a new background
+    // tab, and waits for it. Returns the tab's id.
+    async open_tab(tabId, url) {
         let tab = null;
-        if (this.batch.tabId != null) {
-            try { tab = await browser.tabs.get(this.batch.tabId); } catch (_) { tab = null; }
+        if (tabId != null) {
+            try { tab = await browser.tabs.get(tabId); } catch (_) { tab = null; }
         }
         const loaded = this.wait_for_tab_load();
-        if (tab) await browser.tabs.update(tab.id, {url});
-        else {
-            tab = await browser.tabs.create({url, active: false});
-            this.batch.tabId = tab.id;
-        }
+        tab = tab ? await browser.tabs.update(tab.id, {url}) : await browser.tabs.create({url, active: false});
         await loaded(tab.id);
         return tab.id;
+    },
+
+    // The dashboard's hashtag search: the comment loader scrolls TikTok's tag
+    // page in a background tab, as on a tag page the user opened (TikTok's
+    // hashtag endpoints refuse unsigned requests), and the listed videos are
+    // captured as hashtag candidates. Firefox throttles background tabs; if
+    // the list stalls there, showing the tab helps.
+    search: null,
+
+    async search_start(text, max) {
+        await this.ready;
+        const tag = String(text || '').trim().replace(/^#/, '').toLowerCase();
+        if (!/^[\p{L}\p{N}_]+$/u.test(tag)) throw new Error('Enter one hashtag, for example #bundestag.');
+        const settings = this.capture_settings;
+        if (settings.paused || !settings.modules.tiktok) throw new Error('Turn on collecting videos (and resume capture) first.');
+        const tabId = await this.open_tab(this.search && this.search.tabId, `https://www.tiktok.com/tag/${encodeURIComponent(tag)}`);
+        this.search = {tag, tabId};
+        await this.sleep(1500);
+        return this.loader_command(tabId, {action: 'start', options: {max: Number(max) > 0 ? Number(max) : 0}});
+    },
+
+    async search_status() {
+        if (!this.search) return null;
+        try { return {...await this.loader_command(this.search.tabId, {action: 'status'}), tag: this.search.tag}; }
+        catch (_) { return {tag: this.search.tag, state: 'stopped', message: 'The TikTok tab was closed.'}; }
+    },
+
+    async search_stop() {
+        if (this.search) await this.loader_command(this.search.tabId, {action: 'stop'}).catch(() => {});
+    },
+
+    async search_show() {
+        if (this.search) await browser.tabs.update(this.search.tabId, {active: true});
     },
 
     // Resolves when the tab finishes loading, or after 45 s; the loader copes

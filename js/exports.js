@@ -1,6 +1,7 @@
 /* Turns stored rows into export records (CSV rows, Apify-style comments,
- * the seminar's comments.jsonl and hashtag candidates). Pure functions,
- * shared by the popup's exports and the batch runner's automatic saves.
+ * the seminar's comments.jsonl and hashtag candidates) and into what the
+ * popup and dashboard show. Pure functions, shared by the popup, the
+ * dashboard and the background (batch autosaves, dashboard queries).
  */
 const CSV_HEADERS = [
     'Database ID', 'Platform', 'Content Type', 'Item ID', 'Collected At', 'Posted At',
@@ -296,4 +297,46 @@ function jsonl(records) {
 function seminarComments(items, runId) {
     const records = latestById(items.filter(isComment)).map(item => toSeminarComment(item, runId));
     return {records: records.filter(Boolean), skipped: records.filter(record => !record).length};
+}
+
+// What the dashboard shows of a stored video. TikTok's data is untrusted:
+// only an https cover URL is used, and text is rendered as text.
+function videoCard(item, url) {
+    const data = item.data || {};
+    const stat = key => {
+        const value = Number(valueAt(data, [`statsV2.${key}`, `stats.${key}`], NaN));
+        return Number.isFinite(value) ? value : null;
+    };
+    const cover = String(valueAt(data, ['video.cover', 'video.originCover', 'imagePost.cover.imageURL.urlList.0']));
+    return {id: asText(item.item_id), author: asText(valueAt(data, ['author.uniqueId', 'author.unique_id'])),
+        desc: asText(data.desc), postedAt: isoDate(valueAt(data, ['createTime', 'create_time'])),
+        comments: stat('commentCount'), plays: stat('playCount'), cover: /^https:\/\//.test(cover) ? cover : '',
+        url: url || permalink(item) || `https://www.tiktok.com/@_/video/${item.item_id}`};
+}
+
+function formatDuration(ms) {
+    const seconds = Math.max(0, Math.round(ms / 1000));
+    const minutes = Math.floor(seconds / 60);
+    if (minutes >= 60) return `${Math.floor(minutes / 60)} h ${minutes % 60} min`;
+    return minutes ? `${minutes} min ${seconds % 60} s` : `${seconds} s`;
+}
+
+// Two lines for the batch: progress, then pace and the latest message.
+function batchSummary(status) {
+    if (!status) return null;
+    const number = value => new Intl.NumberFormat().format(Number(value) || 0);
+    const label = {ready: 'Ready', running: 'Running', paused: 'Paused', done: 'Done'}[status.state] || status.state;
+    let progress = `${label}${status.name ? ` · ${status.name}` : ''} · ${number(status.done)} / ${number(status.total)} done`;
+    if (status.failed) progress += ` · ${number(status.failed)} failed`;
+    if (status.skipped) progress += ` · ${number(status.skipped)} skipped (private or deleted)`;
+    if (status.current) progress += ` · now ${status.current}`;
+    const parts = [];
+    if (status.averageMs) {
+        parts.push(`${formatDuration(status.averageMs)} per video`);
+        if (status.state === 'running' && status.pending) parts.push(`~${formatDuration(status.averageMs * status.pending)} left`);
+    }
+    if (status.waitUntil && status.waitUntil > status.now) parts.push(`waiting ${formatDuration(status.waitUntil - status.now)}`);
+    if (status.message) parts.push(status.message);
+    const fraction = status.total ? (status.done + status.failed + (status.skipped || 0)) / status.total : null;
+    return {progress, detail: parts.join(' · '), fraction};
 }

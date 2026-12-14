@@ -9,6 +9,11 @@ db.version(1).stores({
 db.version(2).stores({
     items: '++id, item_id, nav_index, source_platform, download_status, data._tt_type, data.aweme_id, [candidate_hashtag+item_id]'
 });
+// 2.11: unique comments per video for the dashboard (a re-run stores a
+// comment again, so counting rows overcounts).
+db.version(3).stores({
+    items: '++id, item_id, nav_index, source_platform, download_status, data._tt_type, data.aweme_id, [candidate_hashtag+item_id], [data.aweme_id+item_id]'
+});
 
 window.zeeschuimer = {
     modules: {}, session: null, tab_url_map: {}, queue: Promise.resolve(), download_jobs: new Map(),
@@ -265,6 +270,50 @@ window.zeeschuimer = {
         const media = total - metadataOnly;
         return {total, media, comments, candidates: new Set(candidateKeys.map(key => key[1])).size,
             downloads: {complete, pending, issues, unknown: media - complete - pending - issues}};
+    },
+    // The dashboard's hashtags: every hashtag with candidates, and how many.
+    async dashboard_hashtags() {
+        await this.ready;
+        const videos = new Map();
+        for (const [tag] of await db.items.orderBy('[candidate_hashtag+item_id]').uniqueKeys()) videos.set(tag, (videos.get(tag) || 0) + 1);
+        return [...videos].map(([tag, count]) => ({tag, videos: count})).sort((a, b) => a.tag.localeCompare(b.tag));
+    },
+    // The dashboard's video cards (see videoCard in exports.js): a hashtag's
+    // candidates ({tag}), the current run's videos ({run: true}, including
+    // ones not captured yet) or every stored video.
+    async dashboard_videos(view) {
+        await this.ready;
+        let rows;
+        if (view && view.tag) {
+            rows = await db.items.where('[candidate_hashtag+item_id]').between([view.tag, Dexie.minKey], [view.tag, Dexie.maxKey]).toArray();
+        } else if (view && view.run) {
+            rows = this.batch ? await db.items.where('item_id').anyOf(this.batch.items.map(item => item.videoId)).toArray() : [];
+        } else rows = await db.items.where('data._tt_type').equals('video').toArray();
+        const cards = latestById(rows.filter(row => row.source_platform === 'tiktok.com' && !isComment(row))).map(row => videoCard(row));
+        if (view && view.run && this.batch) {
+            const known = new Set(cards.map(card => card.id));
+            for (const item of this.batch.items) if (!known.has(item.videoId)) cards.push(videoCard({item_id: item.videoId, data: {}}, item.url));
+        }
+        return cards;
+    },
+    // Live numbers for the dashboard's cards: unique comments stored, the
+    // newest capture's download status, and the state in the current run.
+    async dashboard_progress(ids) {
+        await this.ready;
+        const wanted = new Set(ids.map(String));
+        const comments = {}, media = {}, run = {};
+        // ponytail: reads every comment's index key on each poll; fine for
+        // ~1e5 comments, query per-video key ranges if it gets slow.
+        for (const [videoId] of await db.items.orderBy('[data.aweme_id+item_id]').uniqueKeys()) {
+            if (wanted.has(videoId)) comments[videoId] = (comments[videoId] || 0) + 1;
+        }
+        const captured = await db.items.where('item_id').anyOf([...wanted])
+            .filter(row => row.source_platform === 'tiktok.com' && row.download_status !== 'not_applicable').toArray();
+        for (const row of latestById(captured)) media[row.item_id] = row.download_status;
+        for (const item of this.batch ? this.batch.items : []) {
+            if (wanted.has(item.videoId)) run[item.videoId] = {state: item.state, reason: item.reason || null, message: item.message || ''};
+        }
+        return {comments, media, run};
     },
     // TikTok endpoints the comment loader may request directly. TikTok
     // answers these unsigned requests when they carry no cookies, but sends an
