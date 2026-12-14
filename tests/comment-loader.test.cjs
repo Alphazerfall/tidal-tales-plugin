@@ -18,7 +18,6 @@ function fakeEnv({total = 50, perScroll = 20, replies = 0} = {}) {
         path: () => env.page,
         videoId: () => null,
         hashtag: () => null,
-        challengeInfo: () => null,
         pageCommentCount: () => null,
         scrollPage: () => { env.rounds++; env.videos = Math.min(total, (env.videos || 0) + perScroll); },
         fetchPage: async () => null,
@@ -226,54 +225,17 @@ test('API mode stops when the cursor does not advance', async () => {
     assert.equal((await settle(loader)).message, 'All comments loaded.');
 });
 
-// A fake hashtag page whose item list yields `total` videos in pages of 30.
-function hashtagEnv({total = 70, embedded = true, refuse = false} = {}) {
-    const env = fakeEnv({total});
+// TikTok's hashtag endpoints refuse unsigned requests, so the hashtag job
+// scrolls the tag page even with direct requests on, and sends none.
+test('hashtag job scrolls the tag page and honours the video limit', async () => {
+    const env = fakeEnv({total: 500, perScroll: 30});
     env.page = '/tag/bundestag';
     env.hashtag = () => 'bundestag';
-    env.challengeInfo = () => embedded ? {id: '42', total: 123456} : null;
-    env.requests = [];
-    env.fetchPage = async (path, params) => {
-        env.requests.push([path, params]);
-        if (refuse) return null;
-        const body = path === '/api/challenge/detail/'
-            ? {statusCode: 0, challengeInfo: {challenge: {id: '42'}, statsV2: {videoCount: '999'}}}
-            : (() => {
-                const cursor = Number(params.cursor);
-                const n = Math.min(30, total - cursor);
-                return {statusCode: 0, itemList: Array.from({length: n}, (_, i) => ({id: String(cursor + i)})),
-                    cursor: cursor + n, hasMore: cursor + n < total};
-            })();
-        return {url: path, text: JSON.stringify(body), stored: (body.itemList || []).length};
-    };
-    return env;
-}
-
-test('hashtag job pages through the video list and reports the TikTok total', async () => {
-    const env = hashtagEnv({total: 70});
+    env.fetchPage = async () => { throw new Error('no direct request expected'); };
     const loader = factory()(env);
-    assert.equal(loader.command({action: 'start'}).job, 'hashtag');
+    assert.equal(loader.command({action: 'start', options: {max: 50}}).job, 'hashtag');
     const status = await settle(loader);
-    assert.deepEqual([status.mode, status.videos, status.total, status.message],
-        ['api', 70, 123456, 'TikTok lists no more videos for #bundestag.']);
-    assert.deepEqual(env.requests.map(([, params]) => [params.challengeID, params.cursor]), [['42', 0], ['42', 30], ['42', 60]]);
-    assert.equal(status.saved, 70);
-});
-
-test('hashtag job looks up the challenge ID, honours the limit, and falls back to scrolling', async () => {
-    const lookup = hashtagEnv({total: 500, embedded: false});
-    const loader = factory()(lookup);
-    loader.command({action: 'start', options: {max: 50}});
-    const status = await settle(loader);
-    assert.equal(lookup.requests[0][0], '/api/challenge/detail/');
-    assert.deepEqual([status.videos, status.total, status.message], [60, 999, 'Reached the video limit.']);
-
-    const refused = hashtagEnv({total: 45, refuse: true});
-    const second = factory()(refused);
-    second.command({action: 'start'});
-    const fallback = await settle(second);
-    assert.deepEqual([fallback.mode, fallback.videos], ['scroll', 45]);
-    assert.match(fallback.message, /No more videos appeared/);
+    assert.deepEqual([status.mode, status.videos, status.message], ['scroll', 60, 'Reached the video limit.']);
 });
 
 test('a short first pass triggers a second pass that fills the gap', async () => {

@@ -1,7 +1,8 @@
 /* Loads data for the open TikTok page so the extension can capture it:
  * - on a video page, the video's metadata and all of its comments;
  * - on a hashtag page (/tag/<name>), every video TikTok lists for the hashtag
- *   (stored as sampling candidates by the extension).
+ *   (stored as sampling candidates by the extension), always by scrolling:
+ *   TikTok's hashtag endpoints answer unsigned requests with an empty body.
  *
  * Two modes:
  * - API (fast, "Direct requests"): request the video's public page (for its
@@ -40,10 +41,7 @@
     const REHYDRATION = /<script[^>]+id="__UNIVERSAL_DATA_FOR_REHYDRATION__"[^>]*>([\s\S]*?)<\/script>/;
     const COMMENT_LIST = '/api/comment/list/';
     const REPLY_LIST = '/api/comment/list/reply/';
-    const CHALLENGE_DETAIL = '/api/challenge/detail/';
-    const CHALLENGE_ITEMS = '/api/challenge/item_list/';
     const PAGE_SIZE = 50;
-    const HASHTAG_PAGE_SIZE = 30;
     // Waits before retrying a refused request, at the same position: two
     // quick tries, then longer pauses, so a long run (a 60k-comment video
     // takes over an hour) survives a temporary rate limit, about 8 minutes
@@ -273,41 +271,6 @@
             finish('stopped', 'Stopped.');
         }
 
-        // TikTok's hashtag video list is ranked and capped by TikTok; "total"
-        // is its overall video count for the hashtag, usually far higher.
-        async function runHashtag(tag, options, startPath) {
-            let info = env.challengeInfo();
-            if (!info) {
-                const detail = await request(CHALLENGE_DETAIL, {challengeName: tag});
-                const challenge = detail && detail.challengeInfo;
-                if (challenge && challenge.challenge && challenge.challenge.id != null) {
-                    info = {id: String(challenge.challenge.id), total: videoCount(challenge)};
-                }
-            }
-            let page = info ? await request(CHALLENGE_ITEMS, {challengeID: info.id, cursor: 0, count: HASHTAG_PAGE_SIZE}) : null;
-            if (!page) {
-                update({mode: 'scroll', message: 'Direct loading was refused; scrolling the hashtag page instead…'});
-                return runScroll(SCROLL_JOBS.hashtag, options, startPath);
-            }
-            update({mode: 'api', total: info.total, message: `Collecting videos for #${tag}…`});
-            let cursor = 0;
-            for (;;) {
-                update({videos: status.videos + (Array.isArray(page.itemList) ? page.itemList.length : 0)});
-                if (status.videos >= options.max) return finish('done', 'Reached the video limit.');
-                const next = Number(page.cursor);
-                if (!page.hasMore || !(next > cursor)) return finish('done', `TikTok lists no more videos for #${tag}.`);
-                cursor = next;
-                await env.sleep(env.apiDelay());
-                const reason = interrupted(startPath);
-                if (reason) return finish(stopState(reason), reason);
-                page = await request(CHALLENGE_ITEMS, {challengeID: info.id, cursor, count: HASHTAG_PAGE_SIZE});
-                if (!page) {
-                    const stopped = interrupted(startPath);
-                    return stopped ? finish(stopState(stopped), stopped) : finish('done', REFUSED);
-                }
-            }
-        }
-
         async function run(rawOptions, startPath) {
             const options = {
                 max: Number(rawOptions.max) > 0 ? Number(rawOptions.max) : Infinity,
@@ -318,14 +281,13 @@
             };
             const tag = env.hashtag();
             const videoId = env.videoId();
-            if (!options.direct) {
+            if (tag || !options.direct) {
                 // Scrolling only: the page sends its own requests, which the
                 // extension captures. The target comes from the page.
                 if (videoId) update({total: env.pageCommentCount(videoId)});
                 update({mode: 'scroll', message: tag ? 'Scrolling the hashtag page…' : 'Scrolling the comments…'});
                 return runScroll(tag ? SCROLL_JOBS.hashtag : SCROLL_JOBS.comments, options, startPath);
             }
-            if (tag) return runHashtag(tag, options, startPath);
             if (videoId) {
                 // The video's own metadata, so it is captured even when the page
                 // got it from an earlier (filtered) feed or profile response. Its
@@ -442,7 +404,6 @@
         return Number.isFinite(count) && count > 0 ? count : null;
     }
     const commentCount = item => statCount(item, 'commentCount');
-    const videoCount = challengeInfo => statCount(challengeInfo, 'videoCount');
 
     // Reads "1308", "1,308", "14.1K", "1,2 Tsd." or "2 Mio." as a number.
     function parseCount(text) {
@@ -501,15 +462,6 @@
                     return box.width > 0 && box.bottom > 0 && box.top < window.innerHeight;
                 });
                 return shown ? parseCount(shown.textContent) : null;
-            },
-            // The tag page embeds the challenge ID in its rehydration data.
-            challengeInfo() {
-                try {
-                    const script = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
-                    const scope = JSON.parse(script.textContent).__DEFAULT_SCOPE__;
-                    const info = scope['webapp.challenge-detail'].challengeInfo;
-                    return info.challenge.id != null ? {id: String(info.challenge.id), total: videoCount(info)} : null;
-                } catch (_) { return null; }
             },
             // Sent by the extension's background, without cookies: TikTok
             // answers unsigned requests without a session but refuses unsigned

@@ -270,8 +270,7 @@ window.zeeschuimer = {
     // answers these unsigned requests when they carry no cookies, but sends an
     // empty body when they carry the browser's TikTok cookies; sending them
     // from here without cookies also keeps them apart from the user's account.
-    DIRECT_PATHS: ['/api/comment/list/', '/api/comment/list/reply/',
-        '/api/challenge/detail/', '/api/challenge/item_list/'],
+    DIRECT_PATHS: ['/api/comment/list/', '/api/comment/list/reply/'],
     // A video's public page, for its details (see the loader's run()). It is
     // requested with the browser's cookies, like opening the video: its video
     // URLs only download together with the tt_chain_token cookie that the
