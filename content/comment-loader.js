@@ -193,7 +193,10 @@
                 if (!page) return interrupted(startPath) || REFUSED;
                 countPage(page.comments, commentId);
                 const next = Number(page.cursor);
-                if (!page.has_more || !(next > cursor)) return null;
+                if (!page.has_more || !(next > cursor)) {
+                    finishedNow.push(commentId);
+                    return null;
+                }
                 cursor = next;
             }
         }
@@ -205,8 +208,15 @@
 
         // Comments of this video already in the database: {top: [cid],
         // replies: {parentCid: [cid]}}.
+        // Reply threads read to their end: by earlier runs (`finished`, from
+        // the database; a later run skips them, even when TikTok served fewer
+        // replies than it announces), and by this run since the last save.
+        let finished = new Set();
+        let finishedNow = [];
+
         function seed(known) {
             if (!known) return;
+            finished = new Set((known.finished || []).map(String));
             for (const cid of known.top || []) topIds.add(String(cid));
             for (const [parent, cids] of Object.entries(known.replies || {})) for (const cid of cids) thread(parent).add(String(cid));
             const replies = [...threads.values()].reduce((sum, ids) => sum + ids.size, 0);
@@ -226,25 +236,31 @@
             for (;;) {
                 const comments = Array.isArray(page.comments) ? page.comments : [];
                 countPage(comments, null);
-                if (options.includeReplies) {
-                    const ids = comments.filter(comment => comment && comment.cid != null && Number(comment.reply_comment_total) > 0 &&
-                        wantReplies(String(comment.cid), Number(comment.reply_comment_total))).map(comment => String(comment.cid));
-                    const reason = await loadThreads(videoId, ids, startPath);
-                    if (reason) return reason;
-                }
-                if (status.comments >= options.max) return 'Reached the comment limit.';
+                const atLimit = status.comments >= options.max;
                 const next = Number(page.cursor);
                 // TikTok sometimes sends has_more 0 mid-list (probed: a
                 // 62k-comment video "ended" at cursor 300, and the pages after
                 // it held new comments up to cursor ~61,000), so the list ends
                 // only at a page without comments.
-                if (!(next > cursor) || (!page.has_more && !comments.length)) return null;
-                cursor = next;
-                await env.sleep(env.apiDelay());
-                const reason = interrupted(startPath);
+                const more = !atLimit && next > cursor && Boolean(page.has_more || comments.length);
+                // The next page loads while this page's reply threads do.
+                const nextPage = more ? env.sleep(env.apiDelay())
+                    .then(() => interrupted(startPath) ? null : request(COMMENT_LIST, {aweme_id: videoId, cursor: next, count: PAGE_SIZE})) : null;
+                let reason = null;
+                if (options.includeReplies) {
+                    const ids = comments.filter(comment => comment && comment.cid != null && Number(comment.reply_comment_total) > 0 &&
+                        wantReplies(String(comment.cid), Number(comment.reply_comment_total))).map(comment => String(comment.cid));
+                    reason = await loadThreads(videoId, ids, startPath);
+                    if (finishedNow.length && env.threadsDone) await env.threadsDone(videoId, finishedNow.splice(0)).catch(() => {});
+                }
+                page = await nextPage;
                 if (reason) return reason;
-                page = await request(COMMENT_LIST, {aweme_id: videoId, cursor, count: PAGE_SIZE});
+                if (atLimit) return 'Reached the comment limit.';
+                if (!more) return null;
+                cursor = next;
                 if (!page) return interrupted(startPath) || REFUSED;
+                reason = interrupted(startPath);
+                if (reason) return reason;
             }
         }
 
@@ -259,7 +275,7 @@
             // Threads already complete (from earlier runs, or the reply preview
             // TikTok embeds) are not requested again: a retried large video
             // resumes instead of starting over.
-            const missing = (parentId, expected) => thread(parentId).size < expected;
+            const missing = (parentId, expected) => !finished.has(parentId) && thread(parentId).size < expected;
             let reason = await walkComments(videoId, first, options, startPath, missing);
             if (!reason && options.includeReplies && options.max === Infinity && incomplete()) {
                 update({pass: 2, message: 'Checking for comments missed in the first pass…'});
@@ -371,6 +387,8 @@
             topIds = new Set();
             threads = new Map();
             samples = [];
+            finished = new Set();
+            finishedNow = [];
             run(message.options || {}, runPath)
                 .catch(error => finish('error', String(error && error.message || error)))
                 .finally(() => {
@@ -501,6 +519,7 @@
             // ones that carry the browser's TikTok cookies.
             fetchPage: (path, params) => browser.runtime.sendMessage({type: 'tidal-direct-get', path, params}),
             known: videoId => browser.runtime.sendMessage({type: 'tidal-known-comments', videoId}),
+            threadsDone: (videoId, ids) => browser.runtime.sendMessage({type: 'tidal-threads-done', videoId, ids}),
             counts: () => ({comments: all(SELECTORS.topComment).length, replies: all(SELECTORS.reply).length,
                 videos: all(SELECTORS.hashtagVideo).length}),
             openComments() {

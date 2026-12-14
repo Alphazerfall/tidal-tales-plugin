@@ -316,6 +316,7 @@ Object.assign(zeeschuimer, {
             videoId: () => item.videoId, hashtag: () => null, pageCommentCount: () => null,
             fetchPage: (path, params) => this.direct_get({path, params}, page),
             known: videoId => this.known_comments(videoId),
+            threadsDone: (videoId, ids) => this.finished_threads_add(videoId, ids),
             apiDelay: () => 300 + Math.random() * 400,
             sleep: ms => this.sleep(ms)
         };

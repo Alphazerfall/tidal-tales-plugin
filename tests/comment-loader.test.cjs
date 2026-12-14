@@ -247,7 +247,7 @@ test('a has_more of 0 on a page with comments does not end the list', async () =
     assert.deepEqual([status.comments, status.pass, status.message], [200, undefined, 'All comments loaded.']);
 });
 
-test('reply threads load three at a time', async () => {
+test('reply threads load three at a time while the next page loads', async () => {
     const env = apiEnv({total: 120, replies: 60});
     let inFlight = 0, most = 0;
     const fetch = env.fetchPage;
@@ -260,9 +260,23 @@ test('reply threads load three at a time', async () => {
     loader.command({action: 'start'});
     const status = await settle(loader);
     assert.deepEqual([status.comments, status.replies, status.message], [120, 40 * 60, 'All comments loaded.']);
-    assert.equal(most, 3);
+    assert.equal(most, 4);
     // The fake clock advances a second per reading, so the run spans minutes.
     assert.equal(typeof status.recentPerMinute, 'number');
+});
+
+test('a later run skips threads read to their end before, and records new ones', async () => {
+    const env = apiEnv({total: 6, replies: 4});
+    // Thread 0 was finished by an earlier run (TikTok served 1 of 4 replies).
+    env.known = async () => ({top: [], replies: {0: ['0-x']}, finished: ['0']});
+    const saved = [];
+    env.threadsDone = async (videoId, ids) => { saved.push(...ids); };
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    await settle(loader);
+    const threads = env.requests.filter(([path]) => path.endsWith('/reply/')).map(([, params]) => params.comment_id);
+    assert.deepEqual([...new Set(threads)], ['3']);
+    assert.deepEqual(saved, ['3']);
 });
 
 test('a short first pass triggers a second pass that fills the gap', async () => {

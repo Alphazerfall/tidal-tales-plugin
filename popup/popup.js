@@ -100,9 +100,7 @@ async function clearDatabase() {
     const button = document.getElementById('clear-data');
     button.disabled = true;
     try {
-        // Queued behind capture work, so no response is half-stored.
-        const page = browser.extension.getBackgroundPage();
-        await page.zeeschuimer.enqueue(() => page.db.items.clear());
+        await background().clear_collection();
         await refreshStats();
         setMessage('Collected metadata cleared. Downloaded files were not removed.');
     } catch (error) {

@@ -374,7 +374,27 @@ window.zeeschuimer = {
             if (parent) (known.replies[parent] = known.replies[parent] || []).push(String(data.cid));
             else known.top.push(String(data.cid));
         }
+        const finished = await db.settings.get(`finished-threads:${videoId}`);
+        known.finished = finished ? finished.value : [];
         return known;
+    },
+    // Reply threads of a video that a loader read to their end, so a later
+    // run skips them (see `finished` in the loader). Kept in settings and
+    // cleared with the collection (clear_collection).
+    async finished_threads_add(videoId, ids) {
+        const key = `finished-threads:${videoId}`;
+        await db.transaction('rw', db.settings, async () => {
+            const row = await db.settings.get(key);
+            await db.settings.put({key, value: [...new Set([...(row ? row.value : []), ...ids.map(String)])]});
+        });
+    },
+    // "Clear metadata": the collection and what the loaders remember about
+    // it. Queued behind capture work, so no response is half-stored.
+    clear_collection() {
+        return this.enqueue(async () => {
+            await db.items.clear();
+            await db.settings.where('key').startsWith('finished-threads:').delete();
+        });
     },
     // The loader runs inside the TikTok tab; injecting it again is a no-op
     // that only returns its status.
@@ -434,6 +454,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
     if (!message || sender.id !== browser.runtime.id || !sender.tab) return undefined;
     if (message.type === 'tidal-direct-get') return zeeschuimer.direct_get(message, sender.tab);
     if (message.type === 'tidal-known-comments') return zeeschuimer.known_comments(message.videoId);
+    if (message.type === 'tidal-threads-done' && Array.isArray(message.ids)) return zeeschuimer.finished_threads_add(String(message.videoId), message.ids);
     return undefined;
 });
 browser.tabs.onRemoved.addListener(tabId => {

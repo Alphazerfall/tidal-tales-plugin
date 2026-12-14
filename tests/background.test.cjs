@@ -26,10 +26,12 @@ function harness(options={}) {
                     filter(fn) { const prev=predicate; predicate=r=>prev(r)&&fn(r); return this; },
                     async first() { if(options.beforeFirst) await options.beforeFirst(name); return rows.find(predicate); },
                     async toArray() { return rows.filter(predicate); },
-                    async count() { return rows.filter(predicate).length; }
+                    async count() { return rows.filter(predicate).length; },
+                    async delete() { for(let i=rows.length-1;i>=0;i--) if(predicate(rows[i])) rows.splice(i,1); }
                 });
                 if(typeof query==='string') return {equals:v=>collection(r=>get(r,query)===v), anyOf:vs=>collection(r=>vs.includes(get(r,query))),
-                    between:lo=>collection(r=>{const key=compound(query)(r);return key!=null&&key[0]===lo[0];})};
+                    between:lo=>collection(r=>{const key=compound(query)(r);return key!=null&&key[0]===lo[0];}),
+                    startsWith:prefix=>collection(r=>String(get(r,query)).startsWith(prefix))};
                 return collection(r=>Object.entries(query).every(([k,v])=>r[k]===v));
             },
             orderBy(index) { const key=compound(index), keys=()=>rows.map(key).filter(k=>k!=null);
@@ -525,4 +527,16 @@ test('a dashboard search scrolls the hashtag page in a background tab',async()=>
     assert.deepEqual(opened,['https://www.tiktok.com/tag/bundestag']);
     assert.match(injected.at(-1)[1].code,/"action":"start".*"max":50/);
     assert.equal((await zs.search_status()).tag,'bundestag');
+});
+
+test('finished reply threads are remembered per video and cleared with the collection',async()=>{
+    const {zs,tables}=harness();await zs.ready;
+    await zs.finished_threads_add('700',['c1','c2']);await zs.finished_threads_add('700',['c2',3]);
+    assert.deepEqual(JSON.parse(JSON.stringify((await zs.known_comments('700')).finished)),['c1','c2','3']);
+    assert.deepEqual(JSON.parse(JSON.stringify((await zs.known_comments('701')).finished)),[]);
+    tables.items.rows.push({id:1,item_id:'c1',data:{_tt_type:'comment',aweme_id:'700',cid:'c1'}});
+    await zs.clear_collection();
+    assert.equal(tables.items.rows.length,0);
+    assert.equal(tables.settings.rows.some(row=>row.key.startsWith('finished-threads:')),false);
+    assert.ok(tables.settings.rows.some(row=>row.key==='session'));
 });
