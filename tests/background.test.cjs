@@ -333,6 +333,29 @@ test('a job loads BATCH_PARALLEL videos at a time, each video once',async()=>{
     assert.equal(zs.batch.state,'done');
 });
 
+test('job details: time left from TikTok\'s comment counts, speeds, and the job\'s file sizes',async()=>{
+    const {zs,context}=await batchHarness({});
+    zs.batch_controller=async()=>async()=>new Promise(()=>{});
+    const {id}=await zs.job_create({source:'links',text:'1\n2\n3\n4'});
+    zs.batch.state='paused';
+    const items=zs.batch.items;
+    // Two videos done: TikTok counted 100 comments each, 10 s each, 10 requests each.
+    for(const item of items.slice(0,2))Object.assign(item,{state:'done',startedAt:1000,endedAt:11000,total:100,comments:80,replies:10,requests:10,mediaAt:1});
+    items[2].expected=200;items[3].expected=100;items[2].mediaAt=2;
+    const status=zs.batch_status();
+    // 200 counted in 20 s of work, three videos at a time: 0.03 per ms; 300 left: 10 s.
+    assert.equal(Math.round(status.commentPass.etaMs),10000);
+    assert.equal(status.commentPass.requestsPerSecond,3);
+    assert.equal(Math.round(status.commentPass.perMinute),1620);
+    assert.equal(status.expectedAll,500);
+    context.browser.downloads={search:async()=>[
+        {filename:'C:\\Users\\x\\Downloads\\tidaltales-comments\\tiktok\\a\\1.mp4',fileSize:5000000},
+        {filename:'C:/x/tidaltales-comments/tiktok/a/1_cover.jpg',fileSize:30000},
+        {filename:'C:/x/tidaltales-comments/tiktok/b/9.mp4',fileSize:7},
+        {filename:'C:/x/tidaltales-comments/runs/r/run.json',fileSize:7}]};
+    assert.deepEqual(JSON.parse(JSON.stringify(await zs.job_files(id))),{files:2,bytes:5030000});
+});
+
 test('batch list accepts URLs and IDs, skips duplicates and unusable lines',async()=>{
     const {zs,tables}=await batchHarness({});
     tables.items.rows.push({id:1,item_id:'555',source_platform:'tiktok.com',data:{author:{uniqueId:'carol'}}});

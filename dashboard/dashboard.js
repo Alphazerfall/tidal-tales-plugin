@@ -13,7 +13,14 @@ const full = value => new Intl.NumberFormat().format(Number(value) || 0);
 const compact = value => value == null ? '–' : new Intl.NumberFormat('en', {notation: 'compact'}).format(value);
 const plural = (count, one, many = `${one}s`) => `${full(count)} ${count === 1 ? one : many}`;
 // Local time, to the minute, with the time zone.
-const when = time => time ? new Date(time).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) : '–';
+const when = time => time ? new Date(time).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'medium'}) : '–';
+// 1.2 GB, 346 MB (decimal units; compact notation reads "1,2 Mrd. B" in German).
+function bytes(value) {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    let unit = 0;
+    for (; value >= 1000 && unit < units.length - 1; unit++) value /= 1000;
+    return `${new Intl.NumberFormat(undefined, {maximumFractionDigits: value < 10 && unit ? 1 : 0}).format(value)} ${units[unit]}`;
+}
 
 let view = null;            // 'job:<id>', 'tag:<name>' or 'all'
 let cards = [];             // videoCard() objects of the view
@@ -21,6 +28,7 @@ let loadedFor = '';         // what the cards were loaded for; reload when it ch
 let jobs = [];              // jobs_status(), newest first
 let busy = false;
 let detailsOpen = false;    // the selected job's details
+let files = null;           // the selected job's downloads: {id, at, files, bytes}
 const elements = new Map(); // video id → card element, reused so thumbnails stay put
 const selected = new Set();
 
@@ -128,12 +136,28 @@ function jobDetails(job) {
     if (job.total) {
         add('Videos', `${full(job.done)} done, ${full(job.failed)} failed, ${full(job.skipped)} skipped, ${full(job.pending)} to go`);
     }
+    const rate = (value, unit) => value ? `${full(Math.round(value))} ${unit}` : '';
+    const first = job.firstPass;
+    if (first && first.saved) {
+        add('First pass (videos)', [`${full(first.saved)} of ${full(job.total)} saved`, plural(first.requests, 'request'),
+            rate(first.perMinute, 'videos/min'),
+            first.endedAt ? `${when(first.startedAt)} – ${when(first.endedAt)} (${duration(first.startedAt, first.endedAt)})`
+                : first.etaMs ? `~${formatDuration(first.etaMs)} left` : ''].filter(Boolean).join(' · '));
+    }
+    const pass = job.commentPass;
+    if (pass && pass.requests) {
+        add('Comment pass', [`${full(job.done + job.failed + job.skipped)} of ${full(job.total)} videos`, plural(pass.requests, 'request'),
+            pass.requestsPerSecond ? `${pass.requestsPerSecond.toFixed(1)} requests/s` : '', rate(pass.perMinute, 'comments/min'),
+            pass.etaMs ? `~${formatDuration(pass.etaMs)} left` : ''].filter(Boolean).join(' · '));
+    }
     if (job.collected) {
         // With a limit, a share of TikTok's count measures the limit, not coverage.
         add('Comments', `${full(job.collected)} collected` + (!job.expected ? '' : limited(job)
             ? `, as limited for this job (TikTok counts ${full(job.expected)})`
             : ` of ${full(job.expected)} counted by TikTok (${Math.round(100 * job.collected / job.expected)}%)`));
     }
+    if (job.expectedAll) add('All videos', `TikTok counts ${full(job.expectedAll)} comments on all ${full(job.total)} videos (their metadata)`);
+    if (files && files.id === job.id && files.files) add('Files', `${bytes(files.bytes)} in ${plural(files.files, 'file')} (videos, covers, metadata)`);
     if (job.events && (job.events.captchas || job.events.rateLimits)) {
         add('Interruptions', `${plural(job.events.captchas, 'captcha')}, ${plural(job.events.rateLimits, 'rate-limit wait')}`);
     }
@@ -355,6 +379,10 @@ async function update() {
         renderCards();
     }
     renderProgress(await zs.dashboard_progress(cards.map(card => card.id), job && job.id));
+    // The download list is searched only while Details are open, every 15 s.
+    if (job && detailsOpen && !(files && files.id === job.id && Date.now() - files.at < 15000)) {
+        files = {id: job.id, at: Date.now(), ...await zs.job_files(job.id).catch(() => ({files: 0, bytes: 0}))};
+    }
     renderSelection();
 }
 

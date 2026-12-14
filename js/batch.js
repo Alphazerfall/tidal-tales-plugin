@@ -479,9 +479,34 @@ Object.assign(zeeschuimer, {
         if (job.state === 'running') job.mediaDone = true;
     },
 
+    // Each video's comment count from its stored metadata (the first pass or
+    // the search), for the job's total and its time left.
+    async batch_expect(job) {
+        for (const item of job.items) {
+            if (item.expected != null) continue;
+            const rows = await db.items.where('item_id').equals(item.videoId).filter(row => !isComment(row)).toArray();
+            const latest = latestById(rows)[0];
+            item.expected = latest ? videoCard(latest).comments || 0 : null;
+        }
+    },
+
+    // The job's downloaded files (video, cover, metadata), from Firefox's
+    // download list: their number and size in bytes.
+    async job_files(id) {
+        const ids = new Set(this.job(id).items.map(item => item.videoId));
+        const sizes = new Map();
+        for (const file of await browser.downloads.search({query: ['tidaltales-comments'], state: 'complete'})) {
+            const name = String(file.filename || '').replace(/\\/g, '/');
+            const match = name.match(/\/tiktok\/[^/]+\/(\d+)(?:_[^/]*)?\.\w+$/);
+            if (match && ids.has(match[1]) && file.exists !== false) sizes.set(name, Number(file.fileSize || file.totalBytes) || 0);
+        }
+        return {files: sizes.size, bytes: [...sizes.values()].reduce((sum, size) => sum + size, 0)};
+    },
+
     async batch_loop() {
         const job = this.batch;
         if (!job.mediaDone) await this.batch_media(job);
+        await this.batch_expect(job);
         await Promise.all(Array.from({length: this.BATCH_PARALLEL}, () => this.batch_worker(job)));
         if (job.state !== 'running' || job.items.some(item => ['pending', 'running'].includes(item.state))) return;
         job.state = 'done';
@@ -610,7 +635,7 @@ Object.assign(zeeschuimer, {
                 await this.sleep(1000);
                 status = await command({action: 'status'});
                 // The current video's live counts for the dashboard (not saved).
-                if (status) this.batch_live.set(item.videoId, {comments: status.comments || 0, replies: status.replies || 0, total: status.total || null});
+                if (status) this.batch_live.set(item.videoId, {comments: status.comments || 0, replies: status.replies || 0, requests: status.requests || 0});
                 if (progress() !== last) [last, lastChange] = [progress(), Date.now()];
             }
             if (status && status.state === 'running') {
@@ -627,7 +652,7 @@ Object.assign(zeeschuimer, {
         Object.assign(item, {
             endedAt: Date.now(), video: Boolean(video), mode: status && status.mode || null,
             comments: status && status.comments || 0, replies: status && status.replies || 0,
-            saved: status && status.saved || 0, total: status && status.total || null,
+            saved: status && status.saved || 0, total: status && status.total || null, requests: status && status.requests || 0,
             // The loader's last error says why (TikTok's answer), for the report.
             message: status ? [status.message, status.lastError].filter(Boolean).join(' ') : ''
         });
@@ -675,6 +700,23 @@ Object.assign(zeeschuimer, {
         const averageMs = finished.length ? finished.reduce((sum, item) => sum + item.endedAt - item.startedAt, 0) / finished.length : null;
         const running = batch.items.filter(item => item.state === 'running');
         const live = running.map(item => this.batch_live.get(item.videoId)).filter(Boolean);
+        const sum = (list, value) => list.reduce((total, entry) => total + (Number(value(entry)) || 0), 0);
+        const parallel = this.BATCH_PARALLEL;
+        // First pass: one page per video, timed by when each was saved.
+        const saved = batch.items.map(item => item.mediaAt).filter(Boolean).sort((a, b) => a - b);
+        const firstSpan = saved.length > 1 ? saved[saved.length - 1] - saved[0] : 0;
+        const firstRate = firstSpan ? (saved.length - 1) / firstSpan : null; // videos per ms
+        const firstLeft = batch.items.filter(item => item.state === 'pending' && !item.mediaAt).length;
+        // Comment pass: rates over the time the finished videos took, times
+        // the videos loading side by side. Time left: TikTok's comment counts
+        // (from the metadata) of the videos left, at the pace TikTok's count
+        // was worked through so far; video sizes vary too much for an
+        // average per video.
+        const timed = batch.items.filter(item => item.endedAt && item.startedAt);
+        const busyMs = sum(timed, item => item.endedAt - item.startedAt) / parallel;
+        const counted = timed.filter(item => item.total);
+        const countRate = counted.length ? sum(counted, item => item.total) / (sum(counted, item => item.endedAt - item.startedAt) / parallel) : null;
+        const countLeft = sum(batch.items.filter(item => ['pending', 'running'].includes(item.state)), item => item.expected) - sum(live, counts => counts.comments + counts.replies);
         const message = [batch.message, batch.saveError].filter(Boolean).join(' ');
         const handled = batch.items.filter(item => item.endedAt);
         return {id: batch.id, name: batch.name, type: batch.type, state: batch.state, message, total: batch.items.length,
@@ -684,12 +726,20 @@ Object.assign(zeeschuimer, {
             collected: handled.reduce((sum, item) => sum + (item.comments || 0) + (item.replies || 0), 0),
             expected: handled.reduce((sum, item) => sum + (item.total || 0), 0),
             done: count('done'), failed: count('failed'), skipped: count('skipped'), pending: count('pending') + running.length,
-            current: running.map(item => item.videoId), averageMs, parallel: this.BATCH_PARALLEL, waitUntil: batch.waitUntil, now: Date.now(),
+            current: running.map(item => item.videoId), averageMs, parallel, waitUntil: batch.waitUntil, now: Date.now(),
+            // TikTok's comment count of every video in the job, from the metadata.
+            expectedAll: sum(batch.items, item => item.total || item.expected),
+            firstPass: {saved: saved.length, requests: saved.length, startedAt: saved[0] || null, endedAt: batch.mediaDone ? saved[saved.length - 1] || null : null,
+                perMinute: firstRate && firstRate * 60000, etaMs: firstRate && firstLeft ? firstLeft / firstRate : null},
+            commentPass: {requests: sum(batch.items, item => item.requests) + sum(live, counts => counts.requests),
+                perMinute: busyMs ? sum(timed, item => (item.comments || 0) + (item.replies || 0)) / busyMs * 60000 : null,
+                requestsPerSecond: busyMs ? sum(timed, item => item.requests) / busyMs * 1000 : null,
+                etaMs: countRate && countLeft > 0 ? countLeft / countRate : null},
             // 'media' while the first pass saves the videos, then 'comments'.
             phase: batch.mediaDone ? 'comments' : 'media',
             media: batch.items.filter(item => item.mediaAt).length,
             // The videos loading now: comments and replies so far.
-            live: running.length ? {videos: running.length, loaded: live.reduce((sum, counts) => sum + counts.comments + counts.replies, 0)} : null};
+            live: running.length ? {videos: running.length, loaded: sum(live, counts => counts.comments + counts.replies)} : null};
     },
 
     // Every job for the dashboard, newest first.

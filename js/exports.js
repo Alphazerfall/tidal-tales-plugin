@@ -402,7 +402,9 @@ function batchSummary(status) {
         // Videos loading side by side: per video means one finished every N.
         const each = status.averageMs / (status.parallel || 1);
         parts.push(`${formatDuration(each)} per video`);
-        if (status.state === 'running' && status.pending) parts.push(`~${formatDuration(each * status.pending)} left`);
+        // Preferably from TikTok's comment counts of the videos left (batch_status).
+        const left = status.commentPass && status.commentPass.etaMs != null ? status.commentPass.etaMs : each * status.pending;
+        if (status.state === 'running' && status.pending) parts.push(`~${formatDuration(left)} left`);
     }
     if (status.waitUntil && status.waitUntil > status.now) parts.push(`waiting ${formatDuration(status.waitUntil - status.now)}`);
     if (status.message) parts.push(status.message);
