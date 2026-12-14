@@ -322,33 +322,47 @@ window.zeeschuimer = {
             downloads: {complete: complete.size, pending: pending.length, issues: issues.length,
                 unknown: media - complete.size - pending.length - issues.length}};
     },
-    // The dashboard's hashtags: every hashtag with candidates, and how many.
+    // The dashboard's stored hashtags: every hashtag with candidates (from
+    // all searches), how many, and when they were first and last found.
     async dashboard_hashtags() {
         await this.ready;
-        const videos = new Map();
-        for (const [tag] of await db.items.orderBy('[candidate_hashtag+item_id]').uniqueKeys()) videos.set(tag, (videos.get(tag) || 0) + 1);
-        return [...videos].map(([tag, count]) => ({tag, videos: count})).sort((a, b) => a.tag.localeCompare(b.tag));
+        const tags = new Map();
+        for (const row of await db.items.orderBy('[candidate_hashtag+item_id]').toArray()) {
+            const tag = tags.get(row.candidate_hashtag) || {tag: row.candidate_hashtag, ids: new Set(), first: Infinity, last: 0};
+            tag.ids.add(row.item_id);
+            tag.first = Math.min(tag.first, row.timestamp_collected || Infinity);
+            tag.last = Math.max(tag.last, row.timestamp_collected || 0);
+            tags.set(row.candidate_hashtag, tag);
+        }
+        return [...tags.values()].map(({tag, ids, first, last}) => ({tag, videos: ids.size, first: Number.isFinite(first) ? first : null, last: last || null}))
+            .sort((a, b) => a.tag.localeCompare(b.tag));
     },
     // The dashboard's video cards (see videoCard in exports.js): a hashtag's
-    // candidates ({tag}), the current run's videos ({run: true}, including
-    // ones not captured yet) or every stored video.
+    // candidates from all searches ({tag}), a job's videos ({job: id},
+    // including ones not captured yet; while it searches, what the search
+    // stored so far) or every stored video.
     async dashboard_videos(view) {
         await this.ready;
         let rows;
-        if (view && view.tag) {
-            rows = await db.items.where('[candidate_hashtag+item_id]').between([view.tag, Dexie.minKey], [view.tag, Dexie.maxKey]).toArray();
-        } else if (view && view.run) {
-            rows = this.batch ? await db.items.where('item_id').anyOf(this.batch.items.map(item => item.videoId)).toArray() : [];
-        } else rows = await db.items.where('data._tt_type').equals('video').toArray();
+        const job = view && view.job ? this.jobs.find(entry => entry.id === view.job) : null;
+        const tagRows = tag => db.items.where('[candidate_hashtag+item_id]').between([tag, Dexie.minKey], [tag, Dexie.maxKey]).toArray();
+        if (view && view.tag) rows = await tagRows(view.tag);
+        else if (job && job.type === 'hashtag' && !job.frame) {
+            rows = job.search.startedAt ? (await tagRows(job.search.tag)).filter(row => row.timestamp_collected >= job.search.startedAt) : [];
+        } else if (job) rows = await db.items.where('item_id').anyOf(job.items.map(item => item.videoId)).toArray();
+        else if (view && view.job) rows = [];
+        else rows = await db.items.where('data._tt_type').equals('video').toArray();
         const videos = rows.filter(row => row.source_platform === 'tiktok.com' && !isComment(row));
         // Rows are numbered as they are stored, so the first row of a video
         // is its place in TikTok's list (the hashtag page's ranking).
         const first = new Map();
         for (const row of videos) if (!first.has(row.item_id) || row.id < first.get(row.item_id)) first.set(row.item_id, row.id);
-        const cards = latestById(videos).map(row => ({...videoCard(row), rank: first.get(row.item_id) || 0}));
-        if (view && view.run && this.batch) {
+        // A frozen frame keeps its own ranks.
+        const frame = new Map(job && job.frame ? job.frame.map(entry => [entry.videoId, entry.rank]) : []);
+        const cards = latestById(videos).map(row => ({...videoCard(row), rank: frame.get(row.item_id) || first.get(row.item_id) || 0}));
+        if (job && (job.frame || job.type !== 'hashtag')) {
             const known = new Set(cards.map(card => card.id));
-            for (const item of this.batch.items) if (!known.has(item.videoId)) cards.push({...videoCard({item_id: item.videoId, data: {}}, item.url), rank: Infinity});
+            for (const item of job.items) if (!known.has(item.videoId)) cards.push({...videoCard({item_id: item.videoId, data: {}}, item.url), rank: frame.get(item.videoId) || Infinity});
         }
         return cards;
     },
@@ -360,7 +374,8 @@ window.zeeschuimer = {
         const [comments, videos] = await Promise.all([db.items.where('data.aweme_id').equals(id).toArray(),
             db.items.where('item_id').equals(id).filter(row => row.source_platform === 'tiktok.com' && !isComment(row)).toArray()]);
         const video = latestById(videos)[0];
-        const item = this.batch && this.batch.items.find(entry => entry.videoId === id);
+        // The newest job that handled the video.
+        const item = this.jobs.flatMap(job => job.items).reverse().find(entry => entry.videoId === id && entry.endedAt);
         // Comments captured before 2.22 get their avatars now, if TikTok's
         // links still work.
         for (const row of comments) this.queue_avatar(row.data.user);
@@ -401,7 +416,7 @@ window.zeeschuimer = {
     // Live numbers for the dashboard's cards: comments stored (one row per
     // comment since 2.14; a count per video is an index count, ~ms), the
     // newest capture's download status, and the state in the current run.
-    async dashboard_progress(ids) {
+    async dashboard_progress(ids, jobId) {
         await this.ready;
         const wanted = new Set(ids.map(String));
         const comments = {}, media = {}, run = {};
@@ -410,7 +425,8 @@ window.zeeschuimer = {
         const captured = await db.items.where('item_id').anyOf([...wanted])
             .filter(row => row.source_platform === 'tiktok.com' && row.download_status !== 'not_applicable').toArray();
         for (const row of latestById(captured)) media[row.item_id] = row.download_status;
-        for (const item of this.batch ? this.batch.items : []) {
+        const job = this.jobs.find(entry => entry.id === jobId);
+        for (const item of job ? job.items : []) {
             if (wanted.has(item.videoId)) run[item.videoId] = {state: item.state, reason: item.reason || null, message: item.message || ''};
         }
         return {comments, media, run};

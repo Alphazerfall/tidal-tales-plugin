@@ -1,8 +1,8 @@
-/* The dashboard: the collection on one page. Start hashtag searches, follow
- * them and the collection run as jobs, and see a job's videos (as cards with
- * thumbnails) under Results. A run works like Apify's TikTok Comments
- * Scraper: a list of video links, per-video limits, and its comments in
- * Apify's format. Everything comes from the background page
+/* The dashboard: the collection on one page. New jobs (a hashtag search
+ * that then collects the comments of what it found, or a list of video
+ * links) are queued and run one at a time; each job lists when it ran, how
+ * it was set up and how it went. Results shows a job's videos (or the stored
+ * videos) as cards. Everything comes from the background page
  * (zs-background.js, batch.js); nothing leaves the browser.
  */
 const $ = id => document.getElementById(id);
@@ -10,12 +10,13 @@ const bg = () => browser.extension.getBackgroundPage().zeeschuimer;
 const full = value => new Intl.NumberFormat().format(Number(value) || 0);
 const compact = value => value == null ? '–' : new Intl.NumberFormat(undefined, {notation: 'compact'}).format(value);
 const plural = (count, one, many = `${one}s`) => `${full(count)} ${count === 1 ? one : many}`;
+// Local time, to the minute, with the time zone.
+const when = time => time ? new Date(time).toLocaleString(undefined, {dateStyle: 'medium', timeStyle: 'short'}) : '–';
 
-let view = null;            // 'tag:<name>', 'run' or 'all'
+let view = null;            // 'job:<id>', 'tag:<name>' or 'all'
 let cards = [];             // videoCard() objects of the view
 let loadedFor = '';         // what the cards were loaded for; reload when it changes
-let searchStatus = null;
-let batchStatus = null;
+let jobs = [];              // jobs_status(), newest first
 let busy = false;
 const elements = new Map(); // video id → card element, reused so thumbnails stay put
 const selected = new Set();
@@ -36,8 +37,10 @@ async function act(action) {
     finally { busy = false; await refresh(); }
 }
 
+const viewedJob = () => view && view.startsWith('job:') ? jobs.find(job => job.id === view.slice(4)) || null : null;
+
 function viewQuery() {
-    return view === 'run' ? {run: true} : view && view.startsWith('tag:') ? {tag: view.slice(4)} : {};
+    return view && view.startsWith('job:') ? {job: view.slice(4)} : view && view.startsWith('tag:') ? {tag: view.slice(4)} : {};
 }
 
 function el(tag, className, text) {
@@ -47,83 +50,145 @@ function el(tag, className, text) {
     return node;
 }
 
-// The jobs: the collection run, every hashtag search (the running one with
-// its live status) and all stored videos. Clicking one shows its videos
-// under Results; its buttons act on it.
-function jobList(hashtags, stats) {
-    const jobs = [];
-    const run = batchSummary(batchStatus);
-    if (run) {
-        const state = batchStatus.state;
-        const actions = [];
-        if (state === 'running') actions.push(['Pause', () => bg().batch_pause()]);
-        else if (batchStatus.pending) actions.push([state === 'paused' ? 'Resume' : 'Start', () => bg().batch_start()]);
-        actions.push(['Save Apify JSON', () => bg().run_save_apify()], ['Open run folder', () => bg().run_show_folder()]);
-        jobs.push({key: 'run', title: 'Collection run', status: run.progress, detail: run.detail, fraction: run.fraction || 0, actions,
-            empty: 'This run has no videos.'});
-    }
-    // A new search is listed before its first video arrives.
-    if (searchStatus && !hashtags.some(({tag}) => tag === searchStatus.tag)) hashtags = [{tag: searchStatus.tag, videos: 0}, ...hashtags];
-    for (const {tag, videos} of hashtags) {
-        const live = searchStatus && searchStatus.tag === tag ? searchStatus : null;
-        const running = Boolean(live && live.state === 'running');
-        const actions = running ? [['Stop', () => bg().search_stop()]] : [];
-        // Also after it ends: a captcha in the background tab can stop it unseen.
-        if (live) actions.push(['Show the TikTok tab', () => bg().search_show()]);
-        jobs.push({key: `tag:${tag}`, title: `#${tag}`, status: `${plural(videos, 'video')} found${running ? ' · searching…' : ''}`,
-            detail: live ? [live.message, live.lastError].filter(Boolean).join(' ') : '', actions,
-            empty: running ? 'No videos yet; the search is still scrolling TikTok\'s hashtag page.' : `No videos found for #${tag}.`});
-    }
-    jobs.push({key: 'all', title: 'All stored videos', status: plural(stats.media, 'video'), actions: [],
-        empty: 'No videos stored yet. Start a hashtag search above, or open TikTok videos while capture is on.'});
-    return jobs;
+// ---- Jobs ----
+
+const STATE = {ready: 'Ready', queued: 'Queued', searching: 'Searching', review: 'Waiting for review', running: 'Collecting',
+    paused: 'Paused', done: 'Done', stopped: 'Stopped'};
+
+function jobTitle(job) {
+    return job.type === 'hashtag' ? `#${job.search.tag}` : `Video links (${full(job.total)})`;
 }
 
-function jobElement(job) {
-    const item = el('li', `job${job.key === view ? ' selected' : ''}`);
+function duration(from, to) {
+    return from && to ? formatDuration(to - from) : '';
+}
+
+// One line under the title: where the job is.
+function jobStatus(job) {
+    if (job.state === 'searching') return `${plural(job.search.found || 0, 'video')} found so far`;
+    if (job.state === 'queued' || (job.type === 'hashtag' && !job.sample)) return job.state === 'queued' ? 'Waits for the running job' : '';
+    if (job.state === 'review') return `${plural(job.total, 'video')} found`;
+    const summary = batchSummary({...job, name: ''});
+    return [summary.progress.replace(/^[^·]+· /, ''), summary.detail].filter(Boolean).join(' · ');
+}
+
+function limitText(value, none) {
+    return value == null ? 'all' : value === 0 ? none : full(value);
+}
+
+// The record of a job, for the paper: what, when, how, and how it went.
+function jobDetails(job) {
+    const rows = [];
+    const add = (label, value) => { if (value) rows.push([label, value]); };
+    add('Name', `${job.name} · folder Downloads/${job.folder}`);
+    if (job.search) {
+        add('Source', `Hashtag search #${job.search.tag}${job.search.maxVideos ? `, at most ${full(job.search.maxVideos)} videos` : ''}` +
+            `${job.search.review ? ', reviewed before collecting' : ''}`);
+        if (job.search.startedAt) {
+            add('Search', `${when(job.search.startedAt)}${job.search.endedAt ? ` – ${when(job.search.endedAt)} (${duration(job.search.startedAt, job.search.endedAt)})` : ', running'}` +
+                `${job.search.endedAt ? `: ${plural(job.search.found || 0, 'video')} found, in TikTok's order` : ''}`);
+        }
+        add('Search ended because', job.search.message);
+    } else add('Source', 'Video links');
+    if (job.sample) add('Sample', `${job.sample.rule}: ${plural(job.sample.size, 'video')}`);
+    if (job.limits) add('Limits', `comments per video: ${limitText(job.limits.commentsPerVideo)}; replies per comment: ${limitText(job.limits.repliesPerComment, 'none')}`);
+    add('Created', when(job.createdAt));
+    add('Started', job.startedAt && when(job.startedAt));
+    add('Finished', job.finishedAt && `${when(job.finishedAt)} (${duration(job.startedAt, job.finishedAt)} in all)`);
+    if (job.startedAt && job.total && job.sample) {
+        add('Videos', `${full(job.done)} done, ${full(job.failed)} failed, ${full(job.skipped)} skipped, ${full(job.pending)} to go`);
+    }
+    if (job.collected) {
+        add('Comments', `${full(job.collected)} collected${job.expected ? ` of ${full(job.expected)} counted by TikTok (${Math.round(100 * job.collected / job.expected)}%)` : ''}`);
+    }
+    if (job.events && (job.events.captchas || job.events.rateLimits)) {
+        add('Interruptions', `${plural(job.events.captchas, 'captcha')}, ${plural(job.events.rateLimits, 'rate-limit wait')}`);
+    }
+    if (job.client) {
+        const firefox = (job.client.user_agent.match(/Firefox\/[\d.]+/) || [job.client.user_agent])[0];
+        add('Client', `${firefox}, add-on ${job.client.plugin_version}, language ${job.client.language}, ${job.client.time_zone}, ` +
+            `direct requests ${job.client.direct_requests ? 'on' : 'off'}`);
+    }
+    add('Last message', job.message);
+    const list = el('dl', 'job-details');
+    for (const [label, value] of rows) list.append(el('dt', '', label), el('dd', '', value));
+    return list;
+}
+
+function jobActions(job) {
+    const zs = bg();
+    const actions = [];
+    if (job.state === 'searching' || job.state === 'running') actions.push(['Pause', () => zs.batch_pause(job.id)]);
+    if (job.state === 'searching') actions.push(['Show the TikTok window', () => zs.job_show(job.id)]);
+    if (job.state === 'review') actions.push([`Collect comments for all ${full(job.total)}`, () => zs.job_collect(job.id)]);
+    if (job.state === 'paused') actions.push(['Resume', () => zs.job_start(job.id)]);
+    if (job.state === 'queued' || job.state === 'ready') actions.push(['Start', () => zs.job_start(job.id)]);
+    if (job.sample && job.startedAt) actions.push(['Save Apify JSON', () => zs.run_save_apify(job.id)]);
+    if (job.sample) actions.push(['Open folder', () => zs.run_show_folder(job.id)]);
+    if (!['running', 'searching'].includes(job.state)) actions.push(['Remove', () => zs.job_remove(job.id), 'Removes the job from this list; its files and collected data stay.']);
+    return actions;
+}
+
+// A row of the job list (or the stored videos): click to show its videos.
+function listItem({key, title, state, status, actions = [], fraction, details}) {
+    const item = el('li', `job${key === view ? ' selected' : ''}`);
     const main = el('button', 'job-main');
-    main.setAttribute('aria-pressed', String(job.key === view));
-    main.append(el('strong', '', job.title), el('span', 'job-status', job.status));
-    main.addEventListener('click', () => { view = job.key; refresh(); });
-    const actions = el('div', 'job-actions');
-    for (const [label, action] of job.actions) {
+    main.setAttribute('aria-pressed', String(key === view));
+    main.append(el('strong', '', title));
+    if (state) main.append(el('span', `chip ${state}`, STATE[state] || state));
+    if (status) main.append(el('span', 'job-status', status));
+    main.addEventListener('click', () => { view = key; refresh(); });
+    const buttons = el('div', 'job-actions');
+    for (const [label, action, hint] of actions) {
         const button = el('button', 'secondary', label);
         button.disabled = busy;
+        if (hint) button.title = hint;
         button.addEventListener('click', () => act(action));
-        actions.append(button);
+        buttons.append(button);
     }
-    item.append(main, actions);
-    if (job.fraction != null) {
+    item.append(main, buttons);
+    if (fraction != null) {
         const bar = el('progress');
         bar.max = 1;
-        bar.value = job.fraction;
+        bar.value = fraction;
         item.append(bar);
     }
-    if (job.detail) item.append(el('p', 'job-detail', job.detail));
+    if (details) item.append(details);
     return item;
 }
 
 function renderJobs(hashtags, stats) {
-    const jobs = jobList(hashtags, stats);
-    // Without a choice: the running run, else the running search, else the first job.
-    if (!jobs.some(job => job.key === view)) {
-        view = batchStatus && ['running', 'paused'].includes(batchStatus.state) ? 'run'
-            : searchStatus && searchStatus.state === 'running' ? `tag:${searchStatus.tag}` : jobs[0].key;
+    const keys = [...jobs.map(job => `job:${job.id}`), 'all', ...hashtags.map(({tag}) => `tag:${tag}`)];
+    // Without a choice: the active job, else the newest job, else all videos.
+    if (!keys.includes(view)) {
+        const active = jobs.find(job => ['running', 'searching'].includes(job.state));
+        view = active ? `job:${active.id}` : jobs.length ? `job:${jobs[0].id}` : 'all';
     }
-    $('jobs').replaceChildren(...jobs.map(jobElement));
-    const current = jobs.find(job => job.key === view);
-    $('results-title').textContent = `Results · ${current.title}`;
-    $('empty').textContent = current.empty;
-    $('search-toggle').textContent = searchStatus && searchStatus.state === 'running' ? 'Stop' : 'Find videos';
+    $('jobs').replaceChildren(...jobs.map(job => listItem({key: `job:${job.id}`, title: jobTitle(job), state: job.state,
+        status: [jobStatus(job), job.name].filter(Boolean).join(' · '), actions: jobActions(job),
+        fraction: job.sample && job.startedAt ? batchSummary(job).fraction || 0 : null,
+        details: `job:${job.id}` === view ? jobDetails(job) : null})));
+    if (!jobs.length) $('jobs').append(el('li', 'job muted', 'No jobs yet. Add one above.'));
+    const span = ({first, last}) => first ? ` · found ${new Date(first).toISOString().slice(0, 10)}${last - first > 86400000 ? ` – ${new Date(last).toISOString().slice(0, 10)}` : ''}` : '';
+    $('stored').replaceChildren(listItem({key: 'all', title: 'All stored videos', status: plural(stats.media, 'video')}),
+        ...hashtags.map(tag => listItem({key: `tag:${tag.tag}`, title: `#${tag.tag}`, status: `${plural(tag.videos, 'video')} from all searches${span(tag)}`})));
+    const job = viewedJob();
+    $('results-title').textContent = `Results · ${job ? `${jobTitle(job)} · ${job.name}` : view === 'all' ? 'All stored videos' : `#${view.slice(4)}, all searches`}`;
+    $('empty').textContent = job && job.state === 'searching' ? 'No videos yet; the search is still scrolling TikTok\'s hashtag page.'
+        : job && job.state === 'queued' && job.type === 'hashtag' ? 'The search has not started yet.'
+        : job ? 'This job has no videos.' : 'No videos stored yet. Add a hashtag job above, or open TikTok videos while capture is on.';
 }
 
 function renderSelection() {
     const count = selected.size;
+    const job = viewedJob();
+    const review = Boolean(job && job.state === 'review');
     $('selection-bar').hidden = !count;
     $('selected-count').textContent = `${plural(count, 'video')} selected`;
-    const running = Boolean(batchStatus && batchStatus.state === 'running');
-    $('run-start').disabled = busy || running;
-    $('run-start').title = running ? 'Pause the running run first.' : '';
+    $('collect-selected').hidden = !review;
+    $('collect-selected').textContent = `Collect comments for these ${full(count)}`;
+    $('add-links').hidden = review;
+    $('job-add').disabled = busy;
     for (const [id, element] of elements) {
         element.classList.toggle('selected', selected.has(id));
         element.querySelector('.pick input').checked = selected.has(id);
@@ -211,8 +276,8 @@ function renderHeader(stats) {
     $('totals').textContent = [plural(stats.media, 'video'), plural(stats.comments, 'comment'), plural(stats.candidates, 'hashtag candidate')].join(' · ');
     const settings = bg().capture_settings;
     const hint = $('capture-hint');
-    hint.textContent = settings && settings.paused ? 'Capture is paused (popup header): searches and runs store nothing until you resume.' :
-        settings && !settings.modules.tiktok ? 'Collecting videos is off (popup › Settings): searches find nothing.' : '';
+    hint.textContent = settings && settings.paused ? 'Capture is paused (popup header): jobs store nothing until you resume.' :
+        settings && !settings.modules.tiktok ? 'Collecting videos is off (popup › Settings): hashtag searches find nothing.' : '';
     hint.hidden = !hint.textContent;
     $('captcha').hidden = bg().captcha_tab == null;
 }
@@ -225,38 +290,52 @@ function refresh() {
 
 async function update() {
     const zs = bg();
-    const [stats, hashtags, search] = await Promise.all([zs.collection_stats(), zs.dashboard_hashtags(), zs.search_status()]);
-    searchStatus = search;
-    batchStatus = zs.batch_status();
+    const [stats, hashtags] = await Promise.all([zs.collection_stats(), zs.dashboard_hashtags()]);
+    jobs = zs.jobs_status();
     renderHeader(stats);
     renderJobs(hashtags, stats);
     // The cards (with each video's raw data) reload only when the view or
     // the stored videos change; the live numbers below are index reads.
-    const want = [view, stats.media, stats.candidates, batchStatus && batchStatus.id].join('|');
+    const job = viewedJob();
+    const want = [view, stats.media, stats.candidates, job && [job.state, job.total, job.search && job.search.found]].join('|');
     if (want !== loadedFor) {
         cards = await zs.dashboard_videos(viewQuery());
         loadedFor = want;
         renderCards();
     }
-    renderProgress(await zs.dashboard_progress(cards.map(card => card.id)));
+    renderProgress(await zs.dashboard_progress(cards.map(card => card.id), job && job.id));
     renderSelection();
 }
 
-function toggleSearch(event) {
+// The form shows the chosen source's fields; the limits apply to both.
+function renderSource() {
+    const links = document.querySelector('input[name=source]:checked').value === 'links';
+    $('source-hashtag').hidden = links;
+    $('links').hidden = !links;
+    $('source-note').textContent = links
+        ? 'Collects the comments of these videos. Selected videos under Results can be added here.'
+        : 'Opens TikTok\'s hashtag page in its own window and scrolls it. What it finds is kept as the job\'s sampling frame, in TikTok\'s order; then the comments of these videos are collected (after your review, if ticked).';
+}
+
+function addJob(event) {
     event.preventDefault();
     return act(async () => {
-        if (searchStatus && searchStatus.state === 'running') {
-            await bg().search_stop();
-            return '';
-        }
-        await bg().search_start($('search-tag').value, $('search-max').value);
-        view = `tag:${bg().search.tag}`;
-        return '';
+        const source = document.querySelector('input[name=source]:checked').value;
+        const result = await bg().job_create({source, text: $('links').value, tag: $('job-tag').value, maxVideos: $('job-max').value,
+            review: $('job-review').checked, name: $('run-name').value,
+            limits: {commentsPerVideo: $('limit-comments').value, repliesPerComment: $('limit-replies').value}});
+        for (const id of ['links', 'job-tag', 'run-name']) $(id).value = '';
+        view = `job:${result.id}`;
+        return `Job "${result.name}" ${result.state === 'queued' ? 'queued; it starts when the running job is done' : 'started'}.` +
+            (result.unknown.length ? ` ${plural(result.unknown.length, 'line')} skipped (not a TikTok video link or ID).` : '') +
+            ` Its files go to Downloads / tidaltales-comments / runs / ${result.name}.`;
     });
 }
 
-// The selected videos go into the run's link list, once each.
+// The selected videos go into the form's link list, once each.
 function addLinks() {
+    document.querySelector('input[name=source][value=links]').checked = true;
+    renderSource();
     const lines = $('links').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
     const urls = cards.filter(card => selected.has(card.id) && !lines.some(line => line.includes(card.id))).map(card => card.url);
     $('links').value = [...lines, ...urls].join('\n');
@@ -266,28 +345,25 @@ function addLinks() {
     $('links').focus();
 }
 
-function startRun(event) {
-    event.preventDefault();
+function collectSelected() {
+    const job = viewedJob();
     return act(async () => {
-        const zs = bg();
-        const {queued, unknown, name} = await zs.batch_load($('links').value, $('run-name').value,
-            {commentsPerVideo: $('limit-comments').value, repliesPerComment: $('limit-replies').value});
-        await zs.batch_start();
-        $('links').value = '';
-        view = 'run';
-        return `Run "${name}" started with ${full(queued)} videos. Its files go to Downloads / tidaltales-comments / runs / ${name}.` +
-            (unknown.length ? ` ${unknown.length} line${unknown.length === 1 ? '' : 's'} skipped (not a TikTok video link or ID).` : '');
+        const message = await bg().job_collect(job.id, [...selected]);
+        selected.clear();
+        return message;
     });
 }
 
 document.addEventListener('DOMContentLoaded', () => {
-    $('search-form').addEventListener('submit', toggleSearch);
+    $('job-form').addEventListener('submit', addJob);
+    for (const radio of document.querySelectorAll('input[name=source]')) radio.addEventListener('change', renderSource);
+    renderSource();
     $('captcha-show').addEventListener('click', () => act(() => bg().captcha_show()));
     $('sort').addEventListener('change', renderCards);
     $('select-all').addEventListener('click', () => { for (const card of cards) selected.add(card.id); renderSelection(); });
     $('select-none').addEventListener('click', () => { selected.clear(); renderSelection(); });
     $('add-links').addEventListener('click', addLinks);
-    $('links-form').addEventListener('submit', startRun);
+    $('collect-selected').addEventListener('click', collectSelected);
     refresh();
     const timer = window.setInterval(refresh, 3000);
     window.addEventListener('unload', () => window.clearInterval(timer), {once: true});

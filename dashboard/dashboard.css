@@ -43,18 +43,18 @@ input[type=checkbox] { accent-color: var(--accent); width: 15px; height: 15px; m
 button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible, svg:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 progress { display: block; width: 100%; height: 4px; accent-color: var(--accent); }
 
-/* Dashboard: a new search, the jobs, then the selected job's results. */
-/* The two ways to start a job, side by side on wide screens. */
-.new-jobs { display: grid; grid-template-columns: repeat(auto-fit, minmax(420px, 1fr)); gap: 16px; align-items: start; }
-.new-jobs h2 { margin: 0 6px 0 0; }
-#search-form, #links-form .row { flex-wrap: wrap; }
-#search-tag { flex: 1; min-width: 180px; }
-#search-max, #limit-comments, #limit-replies { width: 72px; }
-.search .sub { margin: 8px 0 0; }
-#links { display: block; width: 100%; box-sizing: border-box; margin: 10px 0; font: inherit; font-size: 13px; padding: 6px 8px;
+/* Dashboard: a new job, the jobs, the stored videos, then the results. */
+.new-job h2 { margin: 0 10px 0 0; }
+.new-job .row { flex-wrap: wrap; margin-top: 10px; }
+.new-job .row:first-child { margin-top: 0; }
+.sources { display: flex; gap: 16px; font-size: 14px; }
+.sources input { accent-color: var(--accent); margin: 0 4px 0 0; }
+#job-tag { flex: 1; min-width: 200px; max-width: 360px; }
+#job-max, #limit-comments, #limit-replies { width: 72px; }
+#links { display: block; width: 100%; box-sizing: border-box; margin: 10px 0 0; font: inherit; font-size: 13px; padding: 6px 8px;
     border: 1px solid #c9d1d6; border-radius: 6px; resize: vertical; }
-#links-form #run-name { flex: 1; min-width: 160px; width: auto; }
-.section-title { font-size: 15px; margin: 22px 0 10px; }
+.new-job #run-name { flex: 1; min-width: 200px; max-width: 320px; width: auto; }
+.new-job .sub { margin: 10px 0 0; }
 .jobs { list-style: none; padding: 4px 0; }
 .job { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px 12px; padding: 8px 14px; border-left: 3px solid transparent; }
 .job + .job { border-top: 1px solid var(--line); }
@@ -65,6 +65,13 @@ progress { display: block; width: 100%; height: 4px; accent-color: var(--accent)
 .job-actions { display: flex; gap: 8px; }
 .job progress, .job-detail { grid-column: 1 / -1; }
 .job-detail { margin: 0; color: var(--ink-2); font-size: 12.5px; }
+.chip { font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 10px; background: #eef1f3; color: var(--ink-2); }
+.chip.running, .chip.searching { background: #f6e6da; color: var(--accent-dark); }
+.chip.paused, .chip.review { background: #fbefd9; color: var(--warn); }
+/* The job's record: label and value in two columns. */
+.job-details { grid-column: 1 / -1; display: grid; grid-template-columns: max-content 1fr; gap: 3px 16px; margin: 6px 0 4px; font-size: 13px; }
+.job-details dt { color: var(--ink-2); }
+.job-details dd { margin: 0; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 
 /* Video grid: cards with the whole cover (TikTok's 9:16, never cropped). */
 .toolbar { flex-wrap: wrap; margin: 22px 0 10px; font-size: 13px; }
@@ -98,7 +105,6 @@ progress { display: block; width: 100%; height: 4px; accent-color: var(--accent)
 /* The run's start stays in view while videos are selected. */
 .selection-bar { position: fixed; left: 0; right: 0; bottom: 0; background: #fff; border-top: 1px solid var(--line);
     padding: 10px max(28px, calc((100% - 1344px) / 2)); z-index: 10; flex-wrap: wrap; }
-#run-name { width: 240px; }
 
 /* ---- Comment viewer (comments.html) ---- */
 .reader { max-width: 1280px; }

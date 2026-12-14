@@ -1,16 +1,28 @@
-/* Collection runs (batches): work through a list of TikTok videos (for
- * example a sample drawn in the analysis notebook). For each video the
- * comment loader runs in the background (or, with Direct requests off, in a
- * background tab) and the outcome is recorded. A named run owns a folder in
+/* Jobs: the dashboard's units of collection, one running at a time, the
+ * others queued. A job has a source and is recorded from start to end, so
+ * it can be reported in a methods section:
+ *
+ * - a hashtag job first searches TikTok's hashtag page (in its own window)
+ *   and freezes what it found, with TikTok's ranks, as its sampling frame
+ *   (frame.jsonl); then it collects the comments of every video in it, or
+ *   waits for the researcher to review and select them first;
+ * - a video-links job collects the comments of a pasted list of videos.
+ *
+ * Collecting works through the videos one by one: for each, the comment
+ * loader runs in the background (or, with Direct requests off, in a
+ * background tab) and the outcome is recorded. A job owns a folder in
  * Downloads (tidaltales-comments/runs/<name>/) that fills as it goes:
- * sample.txt, candidates.jsonl and run.json when it is loaded,
- * comments/<id>.jsonl and report.json after each video, comments.jsonl and
- * the final run.json when it is done. The queue is stored in the local
- * database, so a browser restart pauses the run instead of losing it.
- * Nothing leaves the browser.
+ * sample.txt and run.json when its videos are known (frame.jsonl for a
+ * hashtag job, candidates.jsonl for a list), comments/<id>.jsonl and
+ * report.json after each video, comments.jsonl, comments_apify.json and the
+ * final run.json when it is done. The jobs are stored in the local
+ * database, so a browser restart pauses a job instead of losing it.
+ * `batch` is the job the engine is working on (the popup's "collection
+ * run"). Nothing leaves the browser.
  */
 Object.assign(zeeschuimer, {
     batch: null,
+    jobs: [],
     // Pauses are jittered and generous: TikTok rate-limits fast clients, and
     // the account doing the collection is the user's own.
     BATCH_PAUSE_MS: [4000, 8000],
@@ -20,36 +32,55 @@ Object.assign(zeeschuimer, {
     // request, comment or reply) for this long; a 60k-comment video needs
     // more than an hour, and the loader's own retries wait up to ~8 min.
     BATCH_STALL_MS: 15 * 60 * 1000,
+    SEARCH_POLL_MS: 2000,
 
     sleep(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
     },
 
+    // Jobs come from the 'jobs' setting; before 2.23 there was a single
+    // collection run (the 'batch' setting), which becomes the first job.
     async batch_restore() {
-        const saved = await db.settings.get('batch');
-        this.batch = saved && saved.value && Array.isArray(saved.value.items) ? saved.value : null;
-        if (!this.batch) return;
-        // The tab and loader did not survive the restart; the item that was
-        // running is retried when the user resumes.
-        for (const item of this.batch.items) if (item.state === 'running') item.state = 'pending';
-        if (this.batch.state === 'running') {
-            this.batch.state = 'paused';
-            this.batch.message = 'Interrupted by a browser restart. Press Resume to continue.';
+        const [saved, legacy] = await Promise.all([db.settings.get('jobs'), db.settings.get('batch')]);
+        this.jobs = saved && Array.isArray(saved.value) ? saved.value
+            : legacy && legacy.value && Array.isArray(legacy.value.items) ? [legacy.value] : [];
+        for (const job of this.jobs) {
+            job.type = job.type || 'links';
+            job.events = job.events || {captchas: 0, rateLimits: 0};
+            // The tab and loader did not survive the restart; the video that
+            // was running (or the search) is retried when the user resumes.
+            for (const item of job.items) if (item.state === 'running') item.state = 'pending';
+            if (['running', 'searching'].includes(job.state)) {
+                job.state = 'paused';
+                job.message = 'Interrupted by a browser restart. Press Resume to continue.';
+            }
+            job.tabId = null;
+            // A batch from 2.9.0-2.9.4 kept its files in batches/<id>/.
+            if (!job.folder) Object.assign(job, {name: job.id, folder: `tidaltales-comments/batches/${job.id}`});
         }
-        this.batch.tabId = null;
-        // A batch from 2.9.0-2.9.4 kept its files in batches/<id>/.
-        if (!this.batch.folder) Object.assign(this.batch, {name: this.batch.id, folder: `tidaltales-comments/batches/${this.batch.id}`});
+        this.batch = this.jobs[this.jobs.length - 1] || null;
         await this.batch_save();
     },
 
-    // Every batch state change is saved, so the toolbar badge follows here.
+    // Every job state change is saved, so the toolbar badge follows here.
     batch_save() {
         this.batch_badge();
-        return db.settings.put({key: 'batch', value: this.batch});
+        return db.settings.put({key: 'jobs', value: this.jobs});
+    },
+
+    job(id) {
+        const job = this.jobs.find(entry => entry.id === id);
+        if (!job) throw new Error('This job no longer exists.');
+        return job;
+    },
+
+    // The job that is searching or collecting, if any.
+    job_active() {
+        return this.jobs.find(job => ['running', 'searching'].includes(job.state)) || null;
     },
 
     // Progress on the toolbar icon: "12/50" while running (orange) or paused
-    // (red), "✓" when done, nothing for a batch that has not started. A
+    // (red), "✓" when done, nothing for a job that has not started. A
     // captcha in a loader's tab takes precedence: "!" until it is solved.
     batch_badge() {
         browser.browserAction.setTitle({title: this.captcha_tab != null ? 'TikTok shows a captcha: solve it in the TikTok tab' : null});
@@ -73,14 +104,10 @@ Object.assign(zeeschuimer, {
 
     // Accepts TikTok video or photo URLs, or bare video IDs, one per line. A
     // bare ID gets its author from the database (e.g. a hashtag candidate),
-    // else the placeholder "_": TikTok's API needs only the ID, and the
-    // batch without a tab never opens the URL. A tab opening /@_/video/<id>
-    // relies on TikTok resolving it (not verified). `limits` are Apify's
-    // per-video limits: top-level comments, and replies per comment (0: no
-    // replies); empty or missing means all.
-    async batch_load(text, name, limits = {}) {
-        await this.batch_ready;
-        if (this.batch && this.batch.state === 'running') throw new Error('Pause the running batch before loading a new list.');
+    // else the placeholder "_": TikTok's API needs only the ID, and a job
+    // without a tab never opens the URL. A tab opening /@_/video/<id>
+    // relies on TikTok resolving it (not verified).
+    async parse_links(text) {
         const items = [];
         const unknown = [];
         const seen = new Set();
@@ -101,146 +128,358 @@ Object.assign(zeeschuimer, {
             if (!videoId || !author) { unknown.push(entry); continue; }
             if (seen.has(videoId)) continue;
             seen.add(videoId);
-            items.push({videoId, url: `https://www.tiktok.com/@${encodeURIComponent(author)}/${kind}/${videoId}`,
-                state: 'pending', attempts: 0});
+            items.push(this.job_item(videoId, `https://www.tiktok.com/@${encodeURIComponent(author)}/${kind}/${videoId}`));
         }
         if (!items.length) throw new Error('No usable TikTok video URLs or video IDs in the list.');
-        const runName = this.run_name(name);
+        return {items, unknown};
+    },
+
+    job_item(videoId, url) {
+        return {videoId, url, state: 'pending', attempts: 0};
+    },
+
+    // A new job, added to the list. `limits` are Apify's per-video limits:
+    // top-level comments, and replies per comment (0: no replies); empty or
+    // missing means all.
+    job_add({type, name, limits = {}, items = [], state, search = null}) {
         const limit = value => value === '' || value == null || !(Number(value) >= 0) ? null : Math.floor(Number(value));
-        this.batch = {id: `batch-${Date.now()}`, name: runName, folder: `tidaltales-comments/runs/${runName}`,
-            createdAt: Date.now(), state: 'ready', message: '', tabId: null, waitUntil: null, items,
-            limits: {commentsPerVideo: limit(limits.commentsPerVideo) || null, repliesPerComment: limit(limits.repliesPerComment)}};
+        const base = this.run_name(name, search ? search.tag : 'run');
+        let runName = base;
+        for (let n = 2; this.jobs.some(job => job.name === runName); n++) runName = `${base}-${n}`;
+        const job = {id: `job-${Date.now()}-${this.jobs.length + 1}`, type, name: runName, folder: `tidaltales-comments/runs/${runName}`,
+            createdAt: Date.now(), startedAt: null, finishedAt: null, state, message: '', tabId: null, waitUntil: null,
+            items, search, sample: type === 'links' ? {rule: 'video links', size: items.length} : null,
+            limits: {commentsPerVideo: limit(limits.commentsPerVideo) || null, repliesPerComment: limit(limits.repliesPerComment)},
+            events: {captchas: 0, rateLimits: 0}};
+        this.jobs.push(job);
+        return job;
+    },
+
+    // The popup's collection run: a video list that waits for Start.
+    async batch_load(text, name, limits = {}) {
+        await this.batch_ready;
+        if (this.job_active()) throw new Error('Pause the running job before loading a new list.');
+        const {items, unknown} = await this.parse_links(text);
+        this.batch = this.job_add({type: 'links', name, limits, items, state: 'ready'});
         await this.batch_save();
-        await this.run_start_files();
-        return {queued: items.length, unknown, name: runName};
+        await this.run_start_files(this.batch);
+        return {queued: items.length, unknown, name: this.batch.name};
+    },
+
+    // The dashboard's new job, queued behind the running one.
+    async job_create({source, text, tag, maxVideos, review, name, limits}) {
+        await this.batch_ready;
+        let job, unknown = [];
+        if (source === 'hashtag') {
+            const clean = String(tag || '').trim().replace(/^#/, '').toLowerCase();
+            if (!/^[\p{L}\p{N}_]+$/u.test(clean)) throw new Error('Enter one hashtag, for example #bundestag.');
+            const settings = this.capture_settings;
+            if (settings.paused || !settings.modules.tiktok) throw new Error('Turn on collecting videos (and resume capture) first.');
+            job = this.job_add({type: 'hashtag', name, limits, state: 'queued',
+                search: {tag: clean, maxVideos: Number(maxVideos) > 0 ? Math.floor(Number(maxVideos)) : null, review: Boolean(review)}});
+        } else {
+            const parsed = await this.parse_links(text);
+            unknown = parsed.unknown;
+            job = this.job_add({type: 'links', name, limits, items: parsed.items, state: 'queued'});
+            await this.run_start_files(job);
+        }
+        await this.batch_save();
+        await this.jobs_next();
+        return {id: job.id, name: job.name, videos: job.items.length, unknown, state: job.state};
+    },
+
+    // Starts the oldest queued job unless one is active.
+    async jobs_next() {
+        if (this.job_active()) return;
+        const next = this.jobs.find(job => job.state === 'queued');
+        if (next) await this.job_start(next.id);
+    },
+
+    // Starts or resumes a job: a hashtag job without its frame searches,
+    // any other collects. While another job is active it is queued instead.
+    async job_start(id) {
+        await this.batch_ready;
+        const job = this.job(id);
+        const active = this.job_active();
+        if (active && active !== job) {
+            job.state = 'queued';
+            job.message = 'Starts when the running job is done.';
+            await this.batch_save();
+            return this.batch_status(job);
+        }
+        this.batch = job;
+        if (job.type === 'hashtag' && !job.frame) {
+            this.batch_run = this.job_search(job).catch(async error => {
+                job.state = 'paused';
+                job.message = `The search stopped: ${error && error.message || error}`;
+                await this.batch_save();
+            });
+            return this.batch_status(job);
+        }
+        return this.collect_start(job);
+    },
+
+    // The popup's Start/Resume: the engine's job.
+    async batch_start() {
+        await this.batch_ready;
+        return this.batch ? this.job_start(this.batch.id) : null;
+    },
+
+    // What the add-on, browser and settings were, for the methods section.
+    client_info() {
+        return {plugin_version: browser.runtime.getManifest().version, user_agent: navigator.userAgent, language: navigator.language,
+            time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
+            direct_requests: Boolean(this.capture_settings && this.capture_settings.options.cookielessRequests)};
+    },
+
+    job_begin(job, state, message) {
+        Object.assign(job, {state, message, startedAt: job.startedAt || Date.now(), client: job.client || this.client_info()});
+    },
+
+    // A hashtag job's search: the comment loader scrolls TikTok's tag page in
+    // its own window, as on a tag page the user opened (TikTok's hashtag
+    // endpoints refuse unsigned requests), and the listed videos are
+    // captured as hashtag candidates. The window stays visible, so the user
+    // sees the search (and any captcha). The frame is what this search
+    // stored, in TikTok's order; it does not change afterwards.
+    async job_search(job) {
+        const search = job.search;
+        this.job_begin(job, 'searching', 'Opening TikTok\'s hashtag page…');
+        search.startedAt = Date.now();
+        search.found = 0;
+        await this.batch_save();
+        let status = null, closed = false;
+        try {
+            job.tabId = await this.open_tab(job.tabId, `https://www.tiktok.com/tag/${encodeURIComponent(search.tag)}`, true);
+            await this.sleep(1500);
+            status = await this.loader_command(job.tabId, {action: 'start', options: {max: search.maxVideos || 0}});
+            while (status && status.state === 'running' && job.state === 'searching') {
+                search.found = status.videos || 0;
+                job.message = status.message || '';
+                await this.sleep(this.SEARCH_POLL_MS);
+                status = await this.loader_command(job.tabId, {action: 'status'});
+            }
+        } catch (_) {
+            closed = true;
+        }
+        // Paused (or removed) meanwhile: the loader stops; Resume searches anew.
+        if (job.state !== 'searching') {
+            if (!closed) await this.loader_command(job.tabId, {action: 'stop'}).catch(() => {});
+            return;
+        }
+        search.endedAt = Date.now();
+        search.message = closed ? 'The TikTok window was closed during the search.' : status && status.message || '';
+        await this.job_freeze(job);
+        if (!job.items.length) {
+            Object.assign(job, {state: 'done', finishedAt: Date.now(), message: `No videos found. ${search.message}`.trim()});
+            await this.run_write('run.json', JSON.stringify(this.run_manifest(job), null, 2), job);
+            await this.batch_save();
+            return this.jobs_next();
+        }
+        await this.run_start_files(job);
+        if (search.review) {
+            job.state = 'review';
+            job.message = `${job.items.length} videos found. Check them under Results, then collect their comments.`;
+            await this.batch_save();
+            return this.jobs_next();
+        }
+        return this.collect_start(job);
+    },
+
+    // The frame: the candidates this search stored (rows are numbered as
+    // they are stored, so their order is TikTok's), each video once.
+    async job_freeze(job) {
+        const {tag, startedAt, maxVideos} = job.search;
+        const rows = (await db.items.where('[candidate_hashtag+item_id]').between([tag, Dexie.minKey], [tag, Dexie.maxKey]).toArray())
+            .filter(row => row.timestamp_collected >= startedAt && !isComment(row)).sort((a, b) => a.id - b.id);
+        const ranks = new Map();
+        for (const row of rows) if (!ranks.has(row.item_id)) ranks.set(row.item_id, ranks.size + 1);
+        const latest = new Map(latestById(rows).map(row => [row.item_id, row]));
+        let frame = [...ranks.keys()].map(videoId => ({videoId, rank: ranks.get(videoId), url: videoCard(latest.get(videoId)).url}));
+        if (maxVideos) frame = frame.slice(0, maxVideos);
+        job.frame = frame;
+        job.search.found = frame.length;
+        job.items = frame.map(entry => this.job_item(entry.videoId, entry.url));
+        job.hashtags = [tag];
+        job.sample = {rule: 'all videos found', size: frame.length};
+        const kept = new Set(frame.map(entry => entry.videoId));
+        const records = hashtagCandidates(rows).filter(record => kept.has(record.post_id))
+            .map(record => ({rank: ranks.get(record.post_id), ...record})).sort((a, b) => a.rank - b.rank);
+        if (records.length) await this.run_write('frame.jsonl', jsonl(records), job);
+    },
+
+    // A reviewed hashtag job collects the selected videos (or all of them).
+    async job_collect(id, videoIds) {
+        const job = this.job(id);
+        if (job.state !== 'review') throw new Error('This job is not waiting for a review.');
+        if (videoIds && videoIds.length) {
+            const wanted = new Set(videoIds.map(String));
+            job.items = job.items.filter(item => wanted.has(item.videoId));
+            if (!job.items.length) throw new Error('None of the selected videos belongs to this job.');
+            job.sample = {rule: `selected by the researcher from ${job.frame.length} found`, size: job.items.length};
+            await this.run_write('sample.txt', job.items.map(item => item.url).join('\n') + '\n', job);
+        }
+        job.state = 'queued';
+        job.message = '';
+        await this.batch_save();
+        await this.jobs_next();
+        return `${job.name}: collecting the comments of ${job.items.length} videos.`;
+    },
+
+    // Removes a job from the list; its files and collected data stay.
+    async job_remove(id) {
+        const job = this.job(id);
+        if (['running', 'searching'].includes(job.state)) throw new Error('Pause the job before removing it.');
+        this.jobs = this.jobs.filter(entry => entry !== job);
+        if (this.batch === job) this.batch = this.jobs[this.jobs.length - 1] || null;
+        await this.batch_save();
+    },
+
+    // Shows the window of a searching job (or the tab of a job's video).
+    async job_show(id) {
+        const job = this.job(id);
+        try { await this.show_tab(job.tabId); }
+        catch (_) { throw new Error('The TikTok window of this job was closed.'); }
     },
 
     // A run's name is its folder name: letters, digits, ".", "-" and "_".
     // Without one, the start time names it.
-    run_name(name) {
-        const clean = String(name || '').trim().replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 60);
-        return clean || `run-${new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')}`;
+    run_name(name, prefix = 'run') {
+        const clean = value => String(value || '').trim().replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 60);
+        return clean(name) || `${clean(prefix) || 'run'}-${new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')}`;
     },
 
-    // What the sample was drawn from and how the run is set up. Candidates
-    // are every hashtag candidate in the database: the sampling frame.
-    async run_start_files() {
-        const ids = new Set(this.batch.items.map(item => item.videoId));
-        const candidates = hashtagCandidates(await db.items.orderBy('[candidate_hashtag+item_id]').toArray());
-        this.batch.hashtags = [...new Set(candidates.filter(record => ids.has(record.post_id)).flatMap(record => record.matched_hashtags))].sort();
+    // What the sample was drawn from and how the job is set up. A list's
+    // candidates are every hashtag candidate in the database; a hashtag
+    // job's frame is its search (frame.jsonl).
+    async run_start_files(job = this.batch) {
+        await this.run_write('sample.txt', job.items.map(item => item.url).join('\n') + '\n', job);
+        if (job.type !== 'hashtag') {
+            const ids = new Set(job.items.map(item => item.videoId));
+            const candidates = hashtagCandidates(await db.items.orderBy('[candidate_hashtag+item_id]').toArray());
+            job.hashtags = [...new Set(candidates.filter(record => ids.has(record.post_id)).flatMap(record => record.matched_hashtags))].sort();
+            if (candidates.length) await this.run_write('candidates.jsonl', jsonl(candidates), job);
+        }
         await this.batch_save();
-        await this.run_write('sample.txt', this.batch.items.map(item => item.url).join('\n') + '\n');
-        if (candidates.length) await this.run_write('candidates.jsonl', jsonl(candidates));
-        await this.run_write('run.json', JSON.stringify(this.run_manifest(), null, 2));
+        await this.run_write('run.json', JSON.stringify(this.run_manifest(job), null, 2), job);
     },
 
-    // All of the run's comments in one file, in Apify's format too, and the
+    // All of the job's comments in one file, in Apify's format too, and the
     // final run.json.
-    async run_finish_files() {
-        const rows = await db.items.where('data.aweme_id').anyOf(this.batch.items.map(item => item.videoId)).toArray();
-        await this.run_write('comments.jsonl', jsonl(seminarComments(rows, this.run_id()).records));
-        await this.run_save_apify(rows);
-        await this.run_write('run.json', JSON.stringify(this.run_manifest(), null, 2));
+    async run_finish_files(job = this.batch) {
+        const rows = await db.items.where('data.aweme_id').anyOf(job.items.map(item => item.videoId)).toArray();
+        await this.run_write('comments.jsonl', jsonl(seminarComments(rows, this.run_id(job)).records), job);
+        await this.run_save_apify(job.id, rows);
+        await this.run_write('run.json', JSON.stringify(this.run_manifest(job), null, 2), job);
     },
 
-    // comments_apify.json: the run's comments so far, as Apify's TikTok
+    // comments_apify.json: the job's comments so far, as Apify's TikTok
     // Comments Scraper exports them (the video rows supply the authors).
-    async run_save_apify(rows) {
-        const ids = this.batch.items.map(item => item.videoId);
+    async run_save_apify(id = this.batch && this.batch.id, rows = null) {
+        const job = this.job(id);
+        const ids = job.items.map(item => item.videoId);
         rows = rows || await db.items.where('data.aweme_id').anyOf(ids).toArray();
         const videos = await db.items.where('item_id').anyOf(ids).toArray();
         const comments = commentsForExport([...videos, ...rows]);
-        const saved = await this.run_write('comments_apify.json', JSON.stringify(comments, null, 2));
-        return saved ? `Saved ${comments.length} comments to the run folder as comments_apify.json.` : this.batch.saveError;
+        const saved = await this.run_write('comments_apify.json', JSON.stringify(comments, null, 2), job);
+        return saved ? `Saved ${comments.length} comments to the job's folder as comments_apify.json.` : job.saveError;
     },
 
-    // The loader's options for a run's videos.
+    // The loader's options for the engine job's videos.
     run_options() {
         const {commentsPerVideo, repliesPerComment} = this.batch.limits || {};
         return {max: commentsPerVideo || 0, includeReplies: repliesPerComment !== 0, maxReplies: repliesPerComment || 0};
     },
 
-    run_id() {
-        return `tidaltales-comments-${this.batch.name}`;
+    run_id(job = this.batch) {
+        return `tidaltales-comments-${job.name}`;
     },
 
-    // For the methods section: when, with which version and settings, from
-    // which hashtags, and how it went.
-    run_manifest() {
-        const batch = this.batch;
-        const status = this.batch_status();
+    // For the methods section: what the job was, when, with which version,
+    // client and settings, from which frame and sample, and how it went.
+    run_manifest(job = this.batch) {
+        const status = this.batch_status(job);
         const iso = time => time ? new Date(time).toISOString() : null;
-        return {run: batch.name, run_id: this.run_id(), plugin_version: browser.runtime.getManifest().version,
-            created_at: iso(batch.createdAt), finished_at: iso(batch.finishedAt), hashtags: batch.hashtags || [],
-            limits: batch.limits || {commentsPerVideo: null, repliesPerComment: null},
+        const search = job.search && {hashtag: job.search.tag, max_videos: job.search.maxVideos, review: job.search.review,
+            started_at: iso(job.search.startedAt), ended_at: iso(job.search.endedAt), found: job.frame ? job.frame.length : null,
+            message: job.search.message || null};
+        return {run: job.name, run_id: this.run_id(job), type: job.type, plugin_version: browser.runtime.getManifest().version,
+            created_at: iso(job.createdAt), started_at: iso(job.startedAt), finished_at: iso(job.finishedAt), hashtags: job.hashtags || [],
+            search: search || null, sample: job.sample || null,
+            limits: job.limits || {commentsPerVideo: null, repliesPerComment: null},
             videos: {total: status.total, done: status.done, failed: status.failed, skipped: status.skipped},
-            settings: this.capture_settings_snapshot(),
+            comments: {collected: status.collected, tiktok_count: status.expected},
+            events: {captchas: job.events.captchas, rate_limit_waits: job.events.rateLimits},
+            client: job.client || null, settings: this.capture_settings_snapshot(),
             pacing: {pause_between_videos_ms: this.BATCH_PAUSE_MS, pause_between_requests_ms: [300, 700], reply_threads_in_parallel: tidalReplyParallel,
                 rate_limit_wait_ms: this.BATCH_RATE_LIMIT_WAIT_MS, max_attempts: this.BATCH_MAX_ATTEMPTS,
                 cooldown_after_403_429_ms: this.DIRECT_COOLDOWN_MS}};
     },
 
-    // Writes a file into the run's folder; a failure stays in the status.
+    // Writes a file into the job's folder; a failure stays in the status.
     // Returns whether it was saved.
-    async run_write(name, text) {
-        const result = await tidalStorage.saveText(`${this.batch.folder}/${name}`, text);
+    async run_write(name, text, job = this.batch) {
+        const result = await tidalStorage.saveText(`${job.folder}/${name}`, text);
         // Kept apart from the message, which later steps overwrite.
         if (result.status !== 'complete') {
-            this.batch.saveError = `Could not save ${name} to Downloads (${result.error || result.status}). Export from the popup before closing Firefox.`;
+            job.saveError = `Could not save ${name} to Downloads (${result.error || result.status}). Export from the popup before closing Firefox.`;
         }
         return result.status === 'complete';
     },
 
-    // Shows the run's folder in the file manager, by its run.json.
-    async run_show_folder() {
-        const wanted = `${this.batch.folder}/run.json`;
-        const files = await browser.downloads.search({query: [this.batch.name]});
+    // Shows the job's folder in the file manager, by its run.json.
+    async run_show_folder(id = this.batch && this.batch.id) {
+        const job = this.job(id);
+        const wanted = `${job.folder}/run.json`;
+        const files = await browser.downloads.search({query: [job.name]});
         const file = files.find(item => item.exists !== false && String(item.filename).replace(/\\/g, '/').endsWith(wanted));
-        if (!file) throw new Error('Nothing of this run is saved in Downloads yet.');
+        if (!file) throw new Error('Nothing of this job is saved in Downloads yet.');
         await browser.downloads.show(file.id);
     },
 
-    async batch_start() {
-        await this.batch_ready;
-        if (!this.batch || this.batch.state === 'running') return this.batch_status();
-        if (!this.batch.items.some(item => item.state === 'pending')) throw new Error('Every video in this batch has been processed.');
-        this.batch.state = 'running';
-        this.batch.message = '';
+    async collect_start(job) {
+        if (!job.items.some(item => item.state === 'pending')) throw new Error('Every video in this job has been processed.');
+        this.batch = job;
+        this.job_begin(job, 'running', '');
         await this.batch_save();
         this.batch_run = this.batch_loop().catch(async error => {
-            this.batch.state = 'paused';
-            this.batch.message = `Batch stopped: ${error && error.message || error}`;
+            job.state = 'paused';
+            job.message = `Stopped: ${error && error.message || error}`;
             await this.batch_save();
         });
-        return this.batch_status();
+        return this.batch_status(job);
     },
 
-    async batch_pause() {
+    // Pauses the engine's job (or the given one): a search stops, a
+    // collection finishes its current request and retries the video later.
+    async batch_pause(id = this.batch && this.batch.id) {
         await this.batch_ready;
-        if (!this.batch || this.batch.state !== 'running') return this.batch_status();
-        this.batch.state = 'paused';
-        this.batch.message = 'Paused. The current video will be retried when you resume.';
-        // batch_process notices within a second and stops the loader.
+        const job = id ? this.job(id) : null;
+        if (!job || !['running', 'searching', 'queued'].includes(job.state)) return this.batch_status(job);
+        job.state = 'paused';
+        job.message = job.frame || job.type !== 'hashtag' ? 'Paused. The current video will be retried when you resume.' : 'Paused. Resume searches again.';
+        // batch_process and job_search notice within a second and stop the loader.
         await this.batch_save();
-        return this.batch_status();
+        return this.batch_status(job);
     },
 
     async batch_loop() {
-        while (this.batch && this.batch.state === 'running') {
-            const item = this.batch.items.find(entry => entry.state === 'pending');
+        const job = this.batch;
+        while (job.state === 'running') {
+            const item = job.items.find(entry => entry.state === 'pending');
             if (!item) {
-                this.batch.state = 'done';
-                this.batch.message = 'All videos processed.';
-                this.batch.finishedAt = Date.now();
+                job.state = 'done';
+                job.message = 'All videos processed.';
+                job.finishedAt = Date.now();
                 await this.batch_save();
-                await this.run_finish_files();
+                await this.run_finish_files(job);
                 await this.batch_save();
-                return;
+                return this.jobs_next();
             }
             const settings = this.capture_settings;
             if (settings.paused || !settings.modules.tiktok || !settings.modules.comments) {
-                this.batch.state = 'paused';
-                this.batch.message = 'Turn on TikTok Videos and Comments capture (and resume capture), then resume the batch.';
+                job.state = 'paused';
+                job.message = 'Turn on TikTok Videos and Comments capture (and resume capture), then resume the job.';
                 await this.batch_save();
                 return;
             }
@@ -281,39 +520,12 @@ Object.assign(zeeschuimer, {
         return tab.id;
     },
 
-    // The dashboard's hashtag search: the comment loader scrolls TikTok's tag
-    // page in its own window, as on a tag page the user opened (TikTok's
-    // hashtag endpoints refuse unsigned requests), and the listed videos are
-    // captured as hashtag candidates. The window stays visible, so the user
-    // sees the search (and any captcha).
-    search: null,
-
-    async search_start(text, max) {
-        await this.ready;
-        const tag = String(text || '').trim().replace(/^#/, '').toLowerCase();
-        if (!/^[\p{L}\p{N}_]+$/u.test(tag)) throw new Error('Enter one hashtag, for example #bundestag.');
-        const settings = this.capture_settings;
-        if (settings.paused || !settings.modules.tiktok) throw new Error('Turn on collecting videos (and resume capture) first.');
-        const tabId = await this.open_tab(this.search && this.search.tabId, `https://www.tiktok.com/tag/${encodeURIComponent(tag)}`, true);
-        this.search = {tag, tabId};
-        await this.sleep(1500);
-        return this.loader_command(tabId, {action: 'start', options: {max: Number(max) > 0 ? Number(max) : 0}});
-    },
-
-    async search_status() {
-        if (!this.search) return null;
-        try { return {...await this.loader_command(this.search.tabId, {action: 'status'}), tag: this.search.tag}; }
-        catch (_) { return {tag: this.search.tag, state: 'stopped', message: 'The TikTok tab was closed.'}; }
-    },
-
-    async search_stop() {
-        if (this.search) await this.loader_command(this.search.tabId, {action: 'stop'}).catch(() => {});
-    },
-
     // The tab where a loader waits for a captcha to be solved (see
-    // comment-loader.js), or null.
+    // comment-loader.js), or null. Each captcha counts for the active job.
     captcha_tab: null,
     captcha_seen(tabId, on) {
+        const active = this.job_active();
+        if (on && this.captcha_tab !== tabId && active) active.events.captchas++;
         if (on) this.captcha_tab = tabId;
         else if (this.captcha_tab === tabId) this.captcha_tab = null;
         this.batch_badge();
@@ -322,14 +534,11 @@ Object.assign(zeeschuimer, {
         if (this.captcha_tab != null) await this.show_tab(this.captcha_tab);
     },
 
-    async search_show() {
-        if (this.search) await this.show_tab(this.search.tabId);
-    },
-
     async show_tab(tabId) {
         const tab = await browser.tabs.update(tabId, {active: true});
         await browser.windows.update(tab.windowId, {focused: true});
     },
+
 
     // Resolves when the tab finishes loading, or after 45 s; the loader copes
     // with a page that is still settling.
@@ -429,6 +638,7 @@ Object.assign(zeeschuimer, {
         // Most likely a rate limit: wait, then retry the same video.
         item.state = 'pending';
         this.batch.waitUntil = Date.now() + this.BATCH_RATE_LIMIT_WAIT_MS;
+        this.batch.events.rateLimits++;
         this.batch.message = 'TikTok is limiting requests; waiting before retrying.';
         await this.batch_save();
         await this.batch_wait(this.BATCH_RATE_LIMIT_WAIT_MS);
@@ -446,21 +656,33 @@ Object.assign(zeeschuimer, {
         await this.run_write('report.json', JSON.stringify(this.batch_report(), null, 2));
     },
 
-    batch_status() {
-        const batch = this.batch;
+    // A job's progress. collected/expected: comments and replies loaded, and
+    // TikTok's count for the videos handled so far (its coverage).
+    batch_status(batch = this.batch) {
         if (!batch) return null;
         const count = state => batch.items.filter(item => item.state === state).length;
         const finished = batch.items.filter(item => item.endedAt && item.startedAt);
         const averageMs = finished.length ? finished.reduce((sum, item) => sum + item.endedAt - item.startedAt, 0) / finished.length : null;
         const current = batch.items.find(item => item.state === 'running');
         const message = [batch.message, batch.saveError].filter(Boolean).join(' ');
-        return {id: batch.id, name: batch.name, state: batch.state, message, total: batch.items.length,
+        const handled = batch.items.filter(item => item.endedAt);
+        return {id: batch.id, name: batch.name, type: batch.type, state: batch.state, message, total: batch.items.length,
+            createdAt: batch.createdAt, startedAt: batch.startedAt || null, finishedAt: batch.finishedAt || null,
+            search: batch.search || null, sample: batch.sample || null, limits: batch.limits || null, events: batch.events,
+            client: batch.client || null, folder: batch.folder,
+            collected: handled.reduce((sum, item) => sum + (item.comments || 0) + (item.replies || 0), 0),
+            expected: handled.reduce((sum, item) => sum + (item.total || 0), 0),
             done: count('done'), failed: count('failed'), skipped: count('skipped'), pending: count('pending') + (current ? 1 : 0),
             current: current ? current.videoId : null, averageMs, waitUntil: batch.waitUntil, now: Date.now()};
     },
 
     batch_report() {
         return this.batch ? JSON.parse(JSON.stringify(this.batch)) : null;
+    },
+
+    // Every job for the dashboard, newest first.
+    jobs_status() {
+        return this.jobs.map(job => this.batch_status(job)).reverse();
     }
 });
 zeeschuimer.batch_ready = zeeschuimer.ready.then(() => zeeschuimer.batch_restore());

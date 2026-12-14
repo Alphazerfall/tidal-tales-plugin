@@ -16,34 +16,40 @@
     <p id="capture-hint" class="notice warn" hidden></p>
     <div id="message" class="notice" role="status" aria-live="polite" hidden></div>
 
-    <div class="new-jobs">
-        <section class="box search" aria-labelledby="search-title">
-            <form id="search-form" class="row">
-                <h2 id="search-title">Find videos by hashtag</h2>
-                <input id="search-tag" type="search" placeholder="#bundestag" spellcheck="false" aria-label="Hashtag">
-                <label class="muted">Max <input id="search-max" type="number" min="0" step="1" placeholder="All" aria-label="Maximum number of videos"></label>
-                <button id="search-toggle" class="primary">Find videos</button>
-            </form>
-            <p class="sub muted">TikTok's hashtag page opens in its own window and is scrolled there. Its videos appear under Results; select some to add them to the video links.</p>
-        </section>
-
-        <section class="box links" aria-labelledby="links-title">
-            <form id="links-form">
-                <h2 id="links-title">Collect comments from video links</h2>
-                <textarea id="links" rows="4" spellcheck="false" placeholder="https://www.tiktok.com/@user/video/…&#10;one per line; video IDs work too" aria-label="TikTok video links or IDs, one per line"></textarea>
-                <div class="row">
-                    <label class="muted">Comments per video <input id="limit-comments" type="number" min="0" step="1" placeholder="All"></label>
-                    <label class="muted">Replies per comment <input id="limit-replies" type="number" min="0" step="1" placeholder="All" title="0: no replies"></label>
-                    <input id="run-name" type="text" spellcheck="false" placeholder="Run name, e.g. afd-dez-2026" aria-label="Run name, also its folder name in Downloads">
-                    <button id="run-start" class="primary">Start run</button>
+    <section class="box new-job" aria-labelledby="new-job-title">
+        <form id="job-form">
+            <div class="row">
+                <h2 id="new-job-title">New job</h2>
+                <div class="sources" role="radiogroup" aria-label="Source">
+                    <label><input type="radio" name="source" value="hashtag" checked> Hashtag search</label>
+                    <label><input type="radio" name="source" value="links"> Video links</label>
                 </div>
-            </form>
-        </section>
-    </div>
+            </div>
+            <div id="source-hashtag" class="row">
+                <input id="job-tag" type="search" placeholder="#bundestag" spellcheck="false" aria-label="Hashtag">
+                <label class="muted">Max videos <input id="job-max" type="number" min="0" step="1" placeholder="All"></label>
+                <label class="muted"><input id="job-review" type="checkbox"> Review the videos before collecting comments</label>
+            </div>
+            <textarea id="links" rows="4" spellcheck="false" hidden placeholder="https://www.tiktok.com/@user/video/…&#10;one per line; video IDs work too" aria-label="TikTok video links or IDs, one per line"></textarea>
+            <div class="row">
+                <label class="muted">Comments per video <input id="limit-comments" type="number" min="0" step="1" placeholder="All"></label>
+                <label class="muted">Replies per comment <input id="limit-replies" type="number" min="0" step="1" placeholder="All" title="0: no replies"></label>
+                <input id="run-name" type="text" spellcheck="false" placeholder="Name (optional), also the folder name" aria-label="Job name, also its folder name in Downloads">
+                <span class="spacer"></span>
+                <button id="job-add" class="primary">Add job</button>
+            </div>
+            <p id="source-note" class="sub muted"></p>
+        </form>
+    </section>
 
     <section aria-labelledby="jobs-title">
         <h2 id="jobs-title" class="section-title">Jobs</h2>
         <ul id="jobs" class="jobs box"></ul>
+    </section>
+
+    <section aria-labelledby="stored-title">
+        <h2 id="stored-title" class="section-title">Stored videos</h2>
+        <ul id="stored" class="jobs box"></ul>
     </section>
 
     <section aria-labelledby="results-title">
@@ -67,6 +73,7 @@
         <strong id="selected-count"></strong>
         <button id="select-none" class="link">Clear</button>
         <span class="spacer"></span>
+        <button id="collect-selected" class="primary" hidden></button>
         <button id="add-links" class="primary">Add to video links</button>
     </div>
 

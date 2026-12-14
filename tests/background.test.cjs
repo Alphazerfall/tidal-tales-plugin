@@ -556,25 +556,62 @@ test('dashboard lists a hashtag\'s videos and counts each video\'s comments',asy
     row('1',{data:{id:'1',_tt_type:'video',author:{uniqueId:'a'}},download_status:'complete'});
     // One row per comment (since 2.14); c2 belongs to video 2.
     for(const [cid,aweme_id] of [['c1','1'],['c3','1'],['c2','2']]) row(cid,{data:{_tt_type:'comment',aweme_id,cid},download_status:'not_applicable'});
-    assert.deepEqual(JSON.parse(JSON.stringify(await zs.dashboard_hashtags())),[{tag:'afd',videos:2},{tag:'cdu',videos:1}]);
+    assert.deepEqual(JSON.parse(JSON.stringify(await zs.dashboard_hashtags())),[{tag:'afd',videos:2,first:1,last:1},{tag:'cdu',videos:1,first:1,last:1}]);
     const cards=JSON.parse(JSON.stringify(await zs.dashboard_videos({tag:'afd'})));
     assert.deepEqual(cards.map(card=>[card.id,card.author,card.comments,card.cover,card.url]),[
         ['1','a',10,'https://p16.example/c.jpg','https://www.tiktok.com/@a/video/1'],['2','a',10,'','https://www.tiktok.com/@a/video/2']]);
     await zs.batch_load('1\n9');
-    assert.deepEqual(JSON.parse(JSON.stringify(await zs.dashboard_videos({run:true}))).map(card=>[card.id,card.url]),
+    assert.deepEqual(JSON.parse(JSON.stringify(await zs.dashboard_videos({job:zs.batch.id}))).map(card=>[card.id,card.url]),
         [['1','https://www.tiktok.com/@a/video/1'],['9','https://www.tiktok.com/@_/video/9']]);
-    const progress=JSON.parse(JSON.stringify(await zs.dashboard_progress(['1','2','9'])));
+    const progress=JSON.parse(JSON.stringify(await zs.dashboard_progress(['1','2','9'],zs.batch.id)));
     assert.deepEqual([progress.comments,progress.media,progress.run['9'].state],[{1:2,2:1},{1:'complete'},'pending']);
 });
 
-test('a dashboard search scrolls the hashtag page in its own window',async()=>{
-    const {zs,opened,injected}=harness();await zs.ready;
-    zs.sleep=async()=>{};zs.wait_for_tab_load=()=>async()=>{};
-    await assert.rejects(zs.search_start('two words'),/Enter one hashtag/);
-    await zs.search_start(' #Bundestag ','50');
-    assert.deepEqual(opened,['https://www.tiktok.com/tag/bundestag']);
-    assert.match(injected.at(-1)[1].code,/"action":"start".*"max":50/);
-    assert.equal((await zs.search_status()).tag,'bundestag');
+// A hashtag job's search: the loader "finds" videos 'b' then 'a' (stored as candidates now).
+function fakeSearch(h,found=['b','a']){
+    const {zs,tables}=h;
+    zs.wait_for_tab_load=()=>async()=>{};zs.SEARCH_POLL_MS=0;
+    zs.loader_command=async(tabId,message)=>{
+        if(message.action==='start') for(const id of found) tables.items.rows.push({id:tables.items.rows.length+1,item_id:id,candidate_hashtag:'afd',
+            timestamp_collected:Date.now(),source_platform:'tiktok.com',download_status:'not_applicable',data:{_tt_type:'video',id,author:{uniqueId:'u'+id}}});
+        return message.action==='start'?{state:'running',videos:found.length}:{state:'done',message:'The list ended.'};
+    };
+}
+test('a hashtag job freezes what its search found, in TikTok\'s order, then collects it',async()=>{
+    const h=await batchHarness({});const {zs,tables,texts,opened}=h;
+    fakeSearch(h);
+    // Found by an earlier search: not part of this job's frame.
+    tables.items.rows.push({id:1,item_id:'old',candidate_hashtag:'afd',timestamp_collected:1,source_platform:'tiktok.com',download_status:'not_applicable',data:{_tt_type:'video',id:'old'}});
+    await assert.rejects(zs.job_create({source:'hashtag',tag:'two words'}),/Enter one hashtag/);
+    const {id,name}=await zs.job_create({source:'hashtag',tag:' #AfD ',limits:{repliesPerComment:'0'}});
+    await zs.batch_run;await zs.batch_run;
+    const job=zs.job(id);
+    assert.match(name,/^afd-\d{8}-\d{4}$/);
+    assert.deepEqual(JSON.parse(JSON.stringify(job.frame.map(entry=>[entry.videoId,entry.rank]))),[['b',1],['a',2]]);
+    assert.deepEqual(JSON.parse(JSON.stringify([job.state,opened.map(url=>url.split('?')[0])])),['done',['https://www.tiktok.com/@ub/video/b','https://www.tiktok.com/@ua/video/a']]);
+    const frame=texts[`${job.folder}/frame.jsonl`].trim().split('\n').map(line=>JSON.parse(line));
+    assert.deepEqual(frame.map(record=>[record.rank,record.post_id]),[[1,'b'],[2,'a']]);
+    const run=JSON.parse(texts[`${job.folder}/run.json`]);
+    assert.deepEqual([run.type,run.search.hashtag,run.search.found,run.sample.rule,run.limits.repliesPerComment,Boolean(run.started_at),run.client.plugin_version],
+        ['hashtag','afd',2,'all videos found',0,true,'9.9.9']);
+});
+test('a reviewed hashtag job collects only the selected videos; jobs queue one at a time',async()=>{
+    const h=await batchHarness({});const {zs,opened}=h;
+    fakeSearch(h);
+    const first=await zs.job_create({source:'hashtag',tag:'afd',review:true});
+    await zs.batch_run;
+    assert.equal(zs.job(first.id).state,'review');
+    assert.equal(zs.batch_status(zs.job(first.id)).total,2);
+    // While one job collects (held at video 'a'), a new one waits.
+    let release;const gate=new Promise(resolve=>{release=resolve;});
+    const controller=zs.batch_controller;zs.batch_controller=async item=>{if(item.videoId==='a') await gate;return controller(item);};
+    await zs.job_collect(first.id,['a']);
+    const second=await zs.job_create({source:'links',text:'https://www.tiktok.com/@c/video/333'});
+    assert.equal(second.state,'queued');
+    const firstRun=zs.batch_run;release();await firstRun;await zs.batch_run;
+    assert.deepEqual([zs.job(first.id).state,zs.job(first.id).sample.rule,zs.job(second.id).state],['done','selected by the researcher from 2 found','done']);
+    assert.deepEqual(opened.map(url=>url.split('/').pop()),['a','333']);
+    assert.deepEqual(JSON.parse(JSON.stringify(zs.jobs_status().map(job=>job.id))),[second.id,first.id]);
 });
 
 test('a video\'s progress (finished threads, list position) is remembered and cleared with the collection',async()=>{
@@ -616,4 +653,13 @@ test('a commenter\'s avatar is stored once, only from TikTok\'s CDN, and reaches
     assert.deepEqual(fetched,['https://p16-sign.tiktokcdn-eu.com/a.jpeg?x']);
     const data=await zs.video_comments('700');
     assert.deepEqual([Object.keys(data.avatars),data.threads[0].uid,fetched.length],[['1'],'1',1]);
+});
+
+test('a collection run from before 2.23 becomes the first job, paused if it was running',async()=>{
+    const legacy={id:'batch-1',name:'afd-dez',folder:'tidaltales-comments/runs/afd-dez',createdAt:1,state:'running',message:'',
+        items:[{videoId:'1',url:'https://www.tiktok.com/@a/video/1',state:'running',attempts:1}]};
+    const {zs,tables}=harness({tables:{settings:{rows:[{key:'batch',value:legacy}]}}});await zs.ready;await zs.batch_ready;
+    assert.deepEqual(JSON.parse(JSON.stringify([zs.jobs.length,zs.batch.type,zs.batch.state,zs.batch.items[0].state,zs.batch.events])),
+        [1,'links','paused','pending',{captchas:0,rateLimits:0}]);
+    assert.ok(tables.settings.rows.some(row=>row.key==='jobs'));
 });
