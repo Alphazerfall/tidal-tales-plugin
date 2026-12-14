@@ -28,8 +28,8 @@ function harness(options={}) {
                 if(typeof query==='string') return {equals:v=>collection(r=>get(r,query)===v), anyOf:vs=>collection(r=>vs.includes(get(r,query)))};
                 return collection(r=>Object.entries(query).every(([k,v])=>r[k]===v));
             },
-            orderBy(index) { const keys=index.slice(1,-1).split('+');
-                return {async keys() { return rows.filter(r=>keys.every(k=>r[k]!=null)).map(r=>keys.map(k=>r[k])); }}; }
+            orderBy(index) { const keys=index.slice(1,-1).split('+'), has=r=>keys.every(k=>r[k]!=null);
+                return {async keys() { return rows.filter(has).map(r=>keys.map(k=>r[k])); }, async toArray() { return rows.filter(has); }}; }
         };
     }
     class Dexie { constructor() { for(const name of ['items','nav','settings']) this[name]=tables[name]=table(name); }
@@ -43,7 +43,7 @@ function harness(options={}) {
                 onUpdated:{addListener(){},removeListener(){}},
                 executeScript:async(tabId,details)=>{injected.push([tabId,details]);return [{state:'running'}];}},
             browserAction:{setBadgeText({text}){badge.text=text;},setBadgeBackgroundColor({color}){badge.color=color;}},
-            runtime:{id:'self',onMessage:{addListener(callback){messageListener=callback;}}},
+            runtime:{id:'self',getManifest:()=>({version:'9.9.9'}),onMessage:{addListener(callback){messageListener=callback;}}},
             webRequest:{onBeforeRequest:{addListener(callback){beforeRequestListener=callback;}},filterResponseData(){return filter={write(){},disconnect(){this.disconnected=true;}};}},
             webNavigation:{onCommitted:{addListener(){}},onHistoryStateUpdated:{addListener(){}}}}};
     context.window=context; vm.createContext(context);
@@ -294,7 +294,7 @@ test('batch list accepts URLs and IDs, skips duplicates and unusable lines',asyn
     const result=await zs.batch_load(['https://www.tiktok.com/@alice/video/111?lang=de','https://www.tiktok.com/@bob/photo/222',
         '111','555','999','not a url',''].join('\n'));
     // '111' as a second line is a duplicate of the first URL, not an unknown line.
-    assert.deepEqual(JSON.parse(JSON.stringify(result)),{queued:4,unknown:['not a url']});
+    assert.deepEqual(JSON.parse(JSON.stringify([result.queued,result.unknown])),[4,['not a url']]);
     // An ID without a known author gets the placeholder author "_".
     assert.deepEqual(JSON.parse(JSON.stringify(zs.batch.items.map(item=>item.url))),['https://www.tiktok.com/@alice/video/111',
         'https://www.tiktok.com/@bob/photo/222','https://www.tiktok.com/@carol/video/555','https://www.tiktok.com/@_/video/999']);
@@ -353,18 +353,34 @@ test('batch saves each video\'s comments and the report to Downloads',async()=>{
         data:{_tt_type:'comment',cid:'7',aweme_id:'111',text:'hallo',create_time:1765202400,user:{unique_id:'x'}}});
     await zs.batch_load('https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222');
     await zs.batch_start();await zs.batch_run;
-    const folder=`tidaltales-comments/batches/${zs.batch.id}`;
-    // 222 has no comments, so only its report update is written.
-    assert.deepEqual(Object.keys(texts).sort(),[`${folder}/111.comments.jsonl`,`${folder}/batch-report.json`]);
-    const line=JSON.parse(texts[`${folder}/111.comments.jsonl`]);
-    assert.deepEqual([line.post_id,line.comment_id,line.text,line.run_id],['111','7','hallo',`tidaltales-comments-${zs.batch.id}`]);
-    assert.equal(JSON.parse(texts[`${folder}/batch-report.json`]).items.length,2);
+    const folder=`tidaltales-comments/runs/${zs.batch.name}`;
+    assert.match(zs.batch.name,/^run-\d{8}-\d{4}$/);
+    // 222 has no comments, so it gets no per-video file; no candidates, so no candidates.jsonl.
+    assert.deepEqual(Object.keys(texts).sort(),['comments.jsonl','comments/111.jsonl','report.json','run.json','sample.txt'].map(name=>`${folder}/${name}`));
+    const line=JSON.parse(texts[`${folder}/comments/111.jsonl`]);
+    assert.deepEqual([line.post_id,line.comment_id,line.text,line.run_id],['111','7','hallo',`tidaltales-comments-${zs.batch.name}`]);
+    assert.equal(texts[`${folder}/comments.jsonl`],texts[`${folder}/comments/111.jsonl`]);
+    assert.equal(JSON.parse(texts[`${folder}/report.json`]).items.length,2);
+    const run=JSON.parse(texts[`${folder}/run.json`]);
+    assert.deepEqual([run.plugin_version,run.videos.done,Boolean(run.finished_at),run.settings.options.cookielessRequests],['9.9.9',2,true,true]);
+    assert.equal(texts[`${folder}/sample.txt`],'https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222\n');
+});
+test('a named run records its hashtags and writes the sampling frame',async()=>{
+    const {zs,tables,texts}=await batchHarness({});
+    const candidate=(id,tag)=>({id:tables.items.rows.length+1,item_id:id,candidate_hashtag:tag,timestamp_collected:1,source_platform:'tiktok.com',
+        download_status:'not_applicable',data:{_tt_type:'video',id,author:{uniqueId:'a'}}});
+    tables.items.rows.push(candidate('111','afd'),candidate('111','cdu'),candidate('333','spd'));
+    const {name}=await zs.batch_load('111','AfD Dez/2026');
+    assert.equal(name,'AfD-Dez-2026');
+    assert.deepEqual(JSON.parse(JSON.stringify(zs.batch.hashtags)),['afd','cdu']);
+    const frame=texts['tidaltales-comments/runs/AfD-Dez-2026/candidates.jsonl'].trim().split('\n').map(line=>JSON.parse(line).post_id);
+    assert.deepEqual(frame,['111','333']);
 });
 test('a failed automatic save is reported in the batch status',async()=>{
     const {zs}=await batchHarness({},{saveTextStatus:'interrupted'});
     await zs.batch_load('https://www.tiktok.com/@a/video/111');
     await zs.batch_start();await zs.batch_run;
-    assert.match(zs.batch_status().message,/Could not save batch-report\.json/);
+    assert.match(zs.batch_status().message,/Could not save [\w./]+ to Downloads/);
 });
 test('with direct requests on, a batch video is loaded in the background without a tab',async()=>{
     const {zs,tables,context,injected}=harness();await zs.ready;await zs.batch_ready;

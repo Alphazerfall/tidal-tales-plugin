@@ -288,6 +288,11 @@ function toSeminarComment(item, runId) {
     };
 }
 
+// One JSON record per line (JSON Lines).
+function jsonl(records) {
+    return records.map(record => JSON.stringify(record) + '\n').join('');
+}
+
 function seminarComments(items, runId) {
     const records = latestById(items.filter(isComment)).map(item => toSeminarComment(item, runId));
     return {records: records.filter(Boolean), skipped: records.filter(record => !record).length};

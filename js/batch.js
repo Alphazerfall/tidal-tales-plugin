@@ -1,9 +1,13 @@
-/* Batch collection: works through a list of TikTok videos (for example a
- * sample drawn in the analysis notebook) in one background tab. For each
- * video it opens the video page, which captures the video's metadata and
- * media through the normal capture path, runs the comment loader, and records
- * the outcome. The queue is stored in the local database, so a browser
- * restart pauses the batch instead of losing it. Nothing leaves the browser.
+/* Collection runs (batches): work through a list of TikTok videos (for
+ * example a sample drawn in the analysis notebook). For each video the
+ * comment loader runs in the background (or, with Direct requests off, in a
+ * background tab) and the outcome is recorded. A named run owns a folder in
+ * Downloads (tidaltales-comments/runs/<name>/) that fills as it goes:
+ * sample.txt, candidates.jsonl and run.json when it is loaded,
+ * comments/<id>.jsonl and report.json after each video, comments.jsonl and
+ * the final run.json when it is done. The queue is stored in the local
+ * database, so a browser restart pauses the run instead of losing it.
+ * Nothing leaves the browser.
  */
 Object.assign(zeeschuimer, {
     batch: null,
@@ -30,6 +34,8 @@ Object.assign(zeeschuimer, {
             this.batch.message = 'Interrupted by a browser restart. Press Resume to continue.';
         }
         this.batch.tabId = null;
+        // A batch from 2.9.0-2.9.4 kept its files in batches/<id>/.
+        if (!this.batch.folder) Object.assign(this.batch, {name: this.batch.id, folder: `tidaltales-comments/batches/${this.batch.id}`});
         await this.batch_save();
     },
 
@@ -60,7 +66,7 @@ Object.assign(zeeschuimer, {
     // else the placeholder "_": TikTok's API needs only the ID, and the
     // batch without a tab never opens the URL. A tab opening /@_/video/<id>
     // relies on TikTok resolving it (not verified).
-    async batch_load(text) {
+    async batch_load(text, name) {
         await this.batch_ready;
         if (this.batch && this.batch.state === 'running') throw new Error('Pause the running batch before loading a new list.');
         const items = [];
@@ -87,9 +93,75 @@ Object.assign(zeeschuimer, {
                 state: 'pending', attempts: 0});
         }
         if (!items.length) throw new Error('No usable TikTok video URLs or video IDs in the list.');
-        this.batch = {id: `batch-${Date.now()}`, createdAt: Date.now(), state: 'ready', message: '', tabId: null, waitUntil: null, items};
+        const runName = this.run_name(name);
+        this.batch = {id: `batch-${Date.now()}`, name: runName, folder: `tidaltales-comments/runs/${runName}`,
+            createdAt: Date.now(), state: 'ready', message: '', tabId: null, waitUntil: null, items};
         await this.batch_save();
-        return {queued: items.length, unknown};
+        await this.run_start_files();
+        return {queued: items.length, unknown, name: runName};
+    },
+
+    // A run's name is its folder name: letters, digits, ".", "-" and "_".
+    // Without one, the start time names it.
+    run_name(name) {
+        const clean = String(name || '').trim().replace(/[^\w.-]+/g, '-').replace(/^[-.]+|[-.]+$/g, '').slice(0, 60);
+        return clean || `run-${new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')}`;
+    },
+
+    // What the sample was drawn from and how the run is set up. Candidates
+    // are every hashtag candidate in the database: the sampling frame.
+    async run_start_files() {
+        const ids = new Set(this.batch.items.map(item => item.videoId));
+        const candidates = hashtagCandidates(await db.items.orderBy('[candidate_hashtag+item_id]').toArray());
+        this.batch.hashtags = [...new Set(candidates.filter(record => ids.has(record.post_id)).flatMap(record => record.matched_hashtags))].sort();
+        await this.batch_save();
+        await this.run_write('sample.txt', this.batch.items.map(item => item.url).join('\n') + '\n');
+        if (candidates.length) await this.run_write('candidates.jsonl', jsonl(candidates));
+        await this.run_write('run.json', JSON.stringify(this.run_manifest(), null, 2));
+    },
+
+    // All of the run's comments in one file, and the final run.json.
+    async run_finish_files() {
+        const rows = await db.items.where('data.aweme_id').anyOf(this.batch.items.map(item => item.videoId)).toArray();
+        await this.run_write('comments.jsonl', jsonl(seminarComments(rows, this.run_id()).records));
+        await this.run_write('run.json', JSON.stringify(this.run_manifest(), null, 2));
+    },
+
+    run_id() {
+        return `tidaltales-comments-${this.batch.name}`;
+    },
+
+    // For the methods section: when, with which version and settings, from
+    // which hashtags, and how it went.
+    run_manifest() {
+        const batch = this.batch;
+        const status = this.batch_status();
+        const iso = time => time ? new Date(time).toISOString() : null;
+        return {run: batch.name, run_id: this.run_id(), plugin_version: browser.runtime.getManifest().version,
+            created_at: iso(batch.createdAt), finished_at: iso(batch.finishedAt), hashtags: batch.hashtags || [],
+            videos: {total: status.total, done: status.done, failed: status.failed, skipped: status.skipped},
+            settings: this.capture_settings_snapshot(),
+            pacing: {pause_between_videos_ms: this.BATCH_PAUSE_MS, pause_between_requests_ms: [300, 700],
+                rate_limit_wait_ms: this.BATCH_RATE_LIMIT_WAIT_MS, max_attempts: this.BATCH_MAX_ATTEMPTS,
+                cooldown_after_403_429_ms: this.DIRECT_COOLDOWN_MS}};
+    },
+
+    // Writes a file into the run's folder; a failure stays in the status.
+    async run_write(name, text) {
+        const result = await tidalStorage.saveText(`${this.batch.folder}/${name}`, text);
+        // Kept apart from the message, which later steps overwrite.
+        if (result.status !== 'complete') {
+            this.batch.saveError = `Could not save ${name} to Downloads (${result.error || result.status}). Export from the popup before closing Firefox.`;
+        }
+    },
+
+    // Shows the run's folder in the file manager, by its run.json.
+    async run_show_folder() {
+        const wanted = `${this.batch.folder}/run.json`;
+        const files = await browser.downloads.search({query: [this.batch.name]});
+        const file = files.find(item => item.exists !== false && String(item.filename).replace(/\\/g, '/').endsWith(wanted));
+        if (!file) throw new Error('Nothing of this run is saved in Downloads yet.');
+        await browser.downloads.show(file.id);
     },
 
     async batch_start() {
@@ -123,6 +195,9 @@ Object.assign(zeeschuimer, {
             if (!item) {
                 this.batch.state = 'done';
                 this.batch.message = 'All videos processed.';
+                this.batch.finishedAt = Date.now();
+                await this.batch_save();
+                await this.run_finish_files();
                 await this.batch_save();
                 return;
             }
@@ -264,22 +339,14 @@ Object.assign(zeeschuimer, {
         if (this.batch.state === 'running') this.batch.message = '';
     },
 
-    // After each video, its comments (comments.jsonl format, one file per
-    // video) and the batch report go to Downloads. A temporarily loaded
-    // add-on can lose its database when Firefox closes; these files stay.
+    // After each video, its comments (comments.jsonl format) and the report
+    // go to the run's folder. A temporarily loaded add-on can lose its
+    // database when Firefox closes; these files stay.
     async batch_autosave(item) {
-        const folder = `tidaltales-comments/batches/${this.batch.id}`;
         const rows = await db.items.where('data.aweme_id').equals(item.videoId).toArray();
-        const {records} = seminarComments(rows, `tidaltales-comments-${this.batch.id}`);
-        const files = [[`${folder}/batch-report.json`, JSON.stringify(this.batch_report(), null, 2)]];
-        if (records.length) files.unshift([`${folder}/${item.videoId}.comments.jsonl`, records.map(record => JSON.stringify(record)).join('\n') + '\n']);
-        for (const [filename, text] of files) {
-            const result = await tidalStorage.saveText(filename, text);
-            if (result.status !== 'complete') {
-                // Kept apart from the message, which later steps overwrite.
-                this.batch.saveError = `Could not save ${filename.split('/').pop()} to Downloads (${result.error || result.status}). Export from the popup before closing Firefox.`;
-            }
-        }
+        const {records} = seminarComments(rows, this.run_id());
+        if (records.length) await this.run_write(`comments/${item.videoId}.jsonl`, jsonl(records));
+        await this.run_write('report.json', JSON.stringify(this.batch_report(), null, 2));
     },
 
     batch_status() {
@@ -290,7 +357,7 @@ Object.assign(zeeschuimer, {
         const averageMs = finished.length ? finished.reduce((sum, item) => sum + item.endedAt - item.startedAt, 0) / finished.length : null;
         const current = batch.items.find(item => item.state === 'running');
         const message = [batch.message, batch.saveError].filter(Boolean).join(' ');
-        return {id: batch.id, state: batch.state, message, total: batch.items.length,
+        return {id: batch.id, name: batch.name, state: batch.state, message, total: batch.items.length,
             done: count('done'), failed: count('failed'), skipped: count('skipped'), pending: count('pending') + (current ? 1 : 0),
             current: current ? current.videoId : null, averageMs, waitUntil: batch.waitUntil, now: Date.now()};
     },

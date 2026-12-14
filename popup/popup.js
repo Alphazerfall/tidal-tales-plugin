@@ -172,7 +172,7 @@ function exportCandidates() {
     return runExport('export-candidates', items => {
         const candidates = hashtagCandidates(items);
         if (!candidates.length) throw new Error('There are no hashtag candidates to export.');
-        saveFile(candidates.map(record => JSON.stringify(record)).join('\n') + '\n', 'application/x-ndjson', 'candidates', 'jsonl');
+        saveFile(jsonl(candidates), 'application/x-ndjson', 'candidates', 'jsonl');
         return `Exported ${candidates.length} candidate video${candidates.length === 1 ? '' : 's'}.`;
     });
 }
@@ -182,7 +182,7 @@ function exportSeminarComments() {
         const timestamp = fileTimestamp();
         const {records, skipped} = seminarComments(items, `tidaltales-comments-${timestamp}`);
         if (!records.length) throw new Error('There are no collected comments to export.');
-        saveFile(records.map(record => JSON.stringify(record)).join('\n') + '\n', 'application/x-ndjson', 'comments', 'jsonl', timestamp);
+        saveFile(jsonl(records), 'application/x-ndjson', 'comments', 'jsonl', timestamp);
         return `Exported ${records.length} comment${records.length === 1 ? '' : 's'} for the seminar corpus` +
             (skipped ? ` (${skipped} skipped: missing or non-numeric IDs).` : '.');
     });
@@ -325,7 +325,7 @@ function batchSummary(status) {
     if (!status) return null;
     const number = value => new Intl.NumberFormat().format(Number(value) || 0);
     const label = {ready: 'Ready', running: 'Running', paused: 'Paused', done: 'Done'}[status.state] || status.state;
-    let progress = `${label} · ${number(status.done)} / ${number(status.total)} done`;
+    let progress = `${label}${status.name ? ` · ${status.name}` : ''} · ${number(status.done)} / ${number(status.total)} done`;
     if (status.failed) progress += ` · ${number(status.failed)} failed`;
     if (status.skipped) progress += ` · ${number(status.skipped)} skipped (private or deleted)`;
     if (status.current) progress += ` · now ${status.current}`;
@@ -353,7 +353,7 @@ function renderBatch() {
     toggle.textContent = running ? 'Pause batch' : batchStatus && batchStatus.state === 'paused' ? 'Resume batch' : 'Start batch';
     toggle.disabled = batchBusy || !batchStatus || (!running && !batchStatus.pending);
     document.getElementById('batch-load').disabled = batchBusy || running;
-    document.getElementById('batch-report').disabled = !batchStatus;
+    document.getElementById('batch-folder').disabled = !batchStatus;
 }
 
 let batchShown = false;
@@ -386,8 +386,9 @@ async function batchAction(action) {
 
 function loadBatch() {
     return batchAction(async () => {
-        const {queued, unknown} = await background().batch_load(document.getElementById('batch-input').value);
-        return `${queued} video${queued === 1 ? '' : 's'} queued.` +
+        const {queued, unknown, name} = await background().batch_load(document.getElementById('batch-input').value,
+            document.getElementById('batch-name').value);
+        return `Run "${name}": ${queued} video${queued === 1 ? '' : 's'} queued; its files go to Downloads / tidaltales-comments / runs / ${name}.` +
             (unknown.length ? ` ${unknown.length} line${unknown.length === 1 ? '' : 's'} skipped (not a TikTok video URL or ID).` : '');
     });
 }
@@ -399,11 +400,8 @@ function toggleBatch() {
     });
 }
 
-function exportBatchReport() {
-    const report = background().batch_report();
-    if (!report) return;
-    saveFile(JSON.stringify(report, null, 2), 'application/json', 'batch-report', 'json');
-    setMessage('Saved the batch report.');
+function openRunFolder() {
+    return batchAction(async () => { await background().run_show_folder(); });
 }
 
 let statsUpdate = null;
@@ -427,7 +425,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('loader-toggle').addEventListener('click', toggleLoader);
     document.getElementById('batch-load').addEventListener('click', loadBatch);
     document.getElementById('batch-toggle').addEventListener('click', toggleBatch);
-    document.getElementById('batch-report').addEventListener('click', exportBatchReport);
+    document.getElementById('batch-folder').addEventListener('click', openRunFolder);
     document.getElementById('pause-capture').addEventListener('click', () => {
         if (captureSettings) saveCaptureSettings({paused: !captureSettings.paused});
     });
