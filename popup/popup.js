@@ -281,7 +281,11 @@ function renderLoader() {
     if (!loaderTab) status.textContent = 'Open a TikTok video to load its comments, or a hashtag page (tiktok.com/tag/…) for candidates.';
     else if (!running && !capturing) status.textContent = `Turn on collecting ${hashtag ? 'videos' : 'comments'} in Settings first.`;
     else if (loaderStatus && loaderStatus.state !== 'idle') {
-        status.textContent = [loaderStatus.message, loaderStatus.lastError].filter(Boolean).join(' ');
+        // While loading, the pace and time left are the news; a retry
+        // warning or error joins them. Afterwards, the outcome.
+        const summary = loaderSummary(loaderStatus);
+        const lines = running && summary ? [summary.rate, loaderStatus.warning] : [loaderStatus.message];
+        status.textContent = [...lines, loaderStatus.lastError].filter(Boolean).join(' · ');
     } else status.textContent = '';
     // The headline and bar carry the progress; method, pace and requests
     // are one click away under Details.
@@ -290,7 +294,6 @@ function renderLoader() {
     headline.textContent = summary ? summary.headline : '';
     headline.hidden = !summary;
     document.getElementById('loader-counts').textContent = summary ? summary.counts : '';
-    document.getElementById('loader-rate').textContent = summary ? summary.rate : '';
     document.getElementById('loader-details').hidden = !summary;
     const media = document.getElementById('video-status');
     media.textContent = videoStatus ? mediaSummary(videoStatus.data, Boolean(captureSettings && captureSettings.modules.tiktok)) : '';

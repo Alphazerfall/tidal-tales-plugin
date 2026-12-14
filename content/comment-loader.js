@@ -96,12 +96,12 @@
         // way of refusing; retry with backoff before giving up.
         async function request(path, params) {
             let why = 'no response';
-            const message = status.message;
             for (let attempt = 0; attempt <= RETRY_WAITS.length; attempt++) {
                 if (attempt) {
                     const wait = RETRY_WAITS[attempt - 1];
                     update({retries: status.retries + 1});
-                    if (wait >= 30000) update({message: `TikTok refused a request (${why}); trying again in ${wait / 1000} s…`});
+                    // Apart from the message: parallel reply threads retry independently.
+                    if (wait >= 30000) update({warning: `TikTok refused a request (${why}); trying again in ${wait / 1000} s…`});
                     if (!await pause(wait)) return null;
                 }
                 update({requests: status.requests + 1});
@@ -111,7 +111,7 @@
                 try { data = page && page.text ? JSON.parse(page.text) : null; } catch (_) { /* refusal */ }
                 const code = data && typeof data === 'object' ? (data.status_code != null ? data.status_code : data.statusCode) : 1;
                 if (data && typeof data === 'object' && (code == null || Number(code) === 0)) {
-                    if (attempt) update({message});
+                    if (status.warning) update({warning: null});
                     countSaved(page);
                     return data;
                 }

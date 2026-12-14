@@ -337,7 +337,7 @@ test('Stop works during a long retry wait', async () => {
     const loader = factory()(env);
     loader.command({action: 'start', options: {includeReplies: false}});
     // Wait until the loader announces a long wait, then stop it.
-    for (let i = 0; i < 1000 && !/trying again in 30 s/.test(loader.command({action: 'status'}).message || ''); i++) await new Promise(r => setImmediate(r));
+    for (let i = 0; i < 1000 && !/trying again in 30 s/.test(loader.command({action: 'status'}).warning || ''); i++) await new Promise(r => setImmediate(r));
     loader.command({action: 'stop'});
     const status = await settle(loader);
     assert.deepEqual([status.state, status.message], ['stopped', 'Stopped.']);
