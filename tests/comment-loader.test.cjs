@@ -178,7 +178,8 @@ test('API refusal at start falls back to scrolling; refusal mid-run stops with a
     loader.command({action: 'start'});
     const fallback = await settle(loader);
     assert.equal(fallback.mode, 'scroll');
-    assert.equal(refused.requests.length, 3);
+    // The first request and its six retries (2 s up to 5 min apart live).
+    assert.equal(refused.requests.length, 7);
     assert.ok(refused.rounds > 0);
 
     // The refusal reason is shown, so a live failure can be diagnosed.
@@ -327,4 +328,28 @@ test('reply threads already stored are not requested again', async () => {
     const status = await settle(loader);
     assert.equal(env.requests.some(([path, params]) => path.endsWith('/reply/') && params.comment_id === '0'), false);
     assert.deepEqual([status.comments, status.replies, status.known, status.message], [120, 40 * 60, 61, 'All comments loaded.']);
+});
+
+test('a temporary refusal mid-run is waited out at the same position', async () => {
+    const env = apiEnv({total: 200});
+    const original = env.fetchPage;
+    let calls = 0;
+    // The 3rd to 5th comment requests are refused, then TikTok answers again.
+    env.fetchPage = async (path, params) => path.startsWith('/@') || ![3, 4, 5].includes(++calls) ? original(path, params) : null;
+    const loader = factory()(env);
+    loader.command({action: 'start', options: {includeReplies: false}});
+    const status = await settle(loader);
+    assert.deepEqual([status.comments, status.retries, status.message], [200, 3, 'All comments loaded.']);
+    assert.deepEqual(env.requests.map(([, params]) => params.cursor), [0, 50, 100, 150]);
+});
+
+test('Stop works during a long retry wait', async () => {
+    const env = apiEnv({total: 200, failAfter: 1});
+    const loader = factory()(env);
+    loader.command({action: 'start', options: {includeReplies: false}});
+    // Wait until the loader announces a long wait, then stop it.
+    for (let i = 0; i < 1000 && !/trying again in 30 s/.test(loader.command({action: 'status'}).message || ''); i++) await new Promise(r => setImmediate(r));
+    loader.command({action: 'stop'});
+    const status = await settle(loader);
+    assert.deepEqual([status.state, status.message], ['stopped', 'Stopped.']);
 });

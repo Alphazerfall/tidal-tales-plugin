@@ -16,7 +16,10 @@ Object.assign(zeeschuimer, {
     BATCH_PAUSE_MS: [4000, 8000],
     BATCH_RATE_LIMIT_WAIT_MS: 10 * 60 * 1000,
     BATCH_MAX_ATTEMPTS: 3,
-    BATCH_VIDEO_TIMEOUT_MS: 60 * 60 * 1000,
+    // A video is given up only when its loader makes no progress (no new
+    // request, comment or reply) for this long; a 60k-comment video needs
+    // more than an hour, and the loader's own retries wait up to ~8 min.
+    BATCH_STALL_MS: 15 * 60 * 1000,
 
     sleep(ms) {
         return new Promise(resolve => setTimeout(resolve, ms));
@@ -292,15 +295,17 @@ Object.assign(zeeschuimer, {
             const command = await this.batch_controller(item);
             // In a tab, a no-op if auto-load already started the loader.
             status = await command({action: 'start'});
-            const deadline = Date.now() + this.BATCH_VIDEO_TIMEOUT_MS;
-            while (status && status.state === 'running' && this.batch.state === 'running' && Date.now() < deadline) {
+            const progress = () => status ? [status.requests, status.comments, status.replies].join('/') : '';
+            let last = progress(), lastChange = Date.now();
+            while (status && status.state === 'running' && this.batch.state === 'running' && Date.now() - lastChange < this.BATCH_STALL_MS) {
                 await this.sleep(1000);
                 status = await command({action: 'status'});
+                if (progress() !== last) [last, lastChange] = [progress(), Date.now()];
             }
             if (status && status.state === 'running') {
                 await command({action: 'stop'});
                 if (this.batch.state !== 'running') { item.state = 'pending'; return; }
-                status.message = 'Timed out after an hour.';
+                status.message = `No progress for ${this.BATCH_STALL_MS / 60000} minutes, so the video was stopped.`;
             }
         } catch (error) {
             status = {message: `Could not process the video: ${error && error.message || error}`};

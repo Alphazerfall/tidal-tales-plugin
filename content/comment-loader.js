@@ -44,7 +44,11 @@
     const CHALLENGE_ITEMS = '/api/challenge/item_list/';
     const PAGE_SIZE = 50;
     const HASHTAG_PAGE_SIZE = 30;
-    const RETRIES = 2;
+    // Waits before retrying a refused request, at the same position: two
+    // quick tries, then longer pauses, so a long run (a 60k-comment video
+    // takes over an hour) survives a temporary rate limit, about 8 minutes
+    // in all, instead of ending at the first refusal.
+    const RETRY_WAITS = [2000, 4000, 30000, 60000, 120000, 300000];
     // Share of TikTok's comment count that counts as complete; the count is
     // cached by TikTok and includes comments it no longer serves.
     const COMPLETE_SHARE = 0.98;
@@ -86,10 +90,13 @@
         // way of refusing; retry with backoff before giving up.
         async function request(path, params) {
             let why = 'no response';
-            for (let attempt = 0; attempt <= RETRIES; attempt++) {
+            const message = status.message;
+            for (let attempt = 0; attempt <= RETRY_WAITS.length; attempt++) {
                 if (attempt) {
+                    const wait = RETRY_WAITS[attempt - 1];
                     update({retries: status.retries + 1});
-                    await env.sleep(2000 * attempt);
+                    if (wait >= 30000) update({message: `TikTok refused a request (${why}); trying again in ${wait / 1000} s…`});
+                    if (!await pause(wait)) return null;
                 }
                 update({requests: status.requests + 1});
                 let page = null;
@@ -98,6 +105,7 @@
                 try { data = page && page.text ? JSON.parse(page.text) : null; } catch (_) { /* refusal */ }
                 const code = data && typeof data === 'object' ? (data.status_code != null ? data.status_code : data.statusCode) : 1;
                 if (data && typeof data === 'object' && (code == null || Number(code) === 0)) {
+                    if (attempt) update({message});
                     countSaved(page);
                     return data;
                 }
@@ -105,6 +113,12 @@
             }
             update({lastError: `TikTok's answer to ${path}: ${why}.`});
             return null;
+        }
+
+        // Sleeps in 1 s steps so Stop works during a long wait; false if stopped.
+        async function pause(ms) {
+            for (let left = ms; left > 0 && !stopRequested; left -= 1000) await env.sleep(Math.min(1000, left));
+            return !stopRequested;
         }
 
         function interrupted(startPath) {
@@ -148,7 +162,7 @@
                 const reason = interrupted(startPath);
                 if (reason) return reason;
                 const page = await request(REPLY_LIST, {item_id: videoId, comment_id: commentId, cursor, count: PAGE_SIZE});
-                if (!page) return REFUSED;
+                if (!page) return interrupted(startPath) || REFUSED;
                 countPage(page.comments, commentId);
                 const next = Number(page.cursor);
                 if (!page.has_more || !(next > cursor)) return null;
@@ -200,7 +214,7 @@
                 const reason = interrupted(startPath);
                 if (reason) return reason;
                 page = await request(COMMENT_LIST, {aweme_id: videoId, cursor, count: PAGE_SIZE});
-                if (!page) return REFUSED;
+                if (!page) return interrupted(startPath) || REFUSED;
             }
         }
 
@@ -221,7 +235,7 @@
                 update({pass: 2, message: 'Checking for comments missed in the first pass…'});
                 await env.sleep(env.apiDelay());
                 const again = await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE});
-                reason = again ? await walkComments(videoId, again, options, startPath, missing) : REFUSED;
+                reason = again ? await walkComments(videoId, again, options, startPath, missing) : interrupted(startPath) || REFUSED;
             }
             if (reason) return finish(stopState(reason), reason);
             if (!incomplete()) return finish('done', 'All comments loaded.');
@@ -287,7 +301,10 @@
                 const reason = interrupted(startPath);
                 if (reason) return finish(stopState(reason), reason);
                 page = await request(CHALLENGE_ITEMS, {challengeID: info.id, cursor, count: HASHTAG_PAGE_SIZE});
-                if (!page) return finish('done', REFUSED);
+                if (!page) {
+                    const stopped = interrupted(startPath);
+                    return stopped ? finish(stopState(stopped), stopped) : finish('done', REFUSED);
+                }
             }
         }
 

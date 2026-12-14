@@ -469,3 +469,24 @@ test('video status reports the newest capture of a video and its files',async()=
         {status:'complete',error:null,files:[{type:'video',status:'complete',error:null}]});
     assert.equal(await zs.video_status('999'),null);
 });
+test('a batch video runs as long as it progresses and stops when it stalls',async()=>{
+    const {zs,context}=harness();await zs.ready;await zs.batch_ready;
+    // The background runs in its own context, with its own Date.
+    const ContextDate=vm.runInContext('Date',context);
+    let clock=0;const realNow=ContextDate.now;ContextDate.now=()=>clock;
+    try {
+        zs.BATCH_PAUSE_MS=[0,0];zs.BATCH_STALL_MS=5000;
+        // Each status poll is one second; the loader progresses for 20 s (past the 5 s stall limit), then hangs.
+        zs.sleep=async ms=>{clock+=ms;};
+        let polls=0;
+        zs.batch_controller=async()=>async message=>{
+            if(message.action==='stop') return {state:'stopped'};
+            polls++;return {state:'running',requests:Math.min(polls,20),comments:0,replies:0,message:'Loading…'};
+        };
+        await zs.batch_load('https://www.tiktok.com/@a/video/111');
+        await zs.batch_start();await zs.batch_run;
+        const item=zs.batch.items[0];
+        assert.ok(polls>20&&polls<30,`polls ${polls}`);
+        assert.match(item.message,/No progress for 0\.0833/);
+    } finally { ContextDate.now=realNow; }
+});
