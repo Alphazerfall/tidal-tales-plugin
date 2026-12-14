@@ -237,8 +237,9 @@ function toApifyComment(item, videoAuthors = {}) {
     };
 }
 
-// One record per comment: revisits create new observations, and the most
-// recently collected one has the freshest like and reply counts.
+// One record per comment. Since 2.14 a comment has one row; databases from
+// earlier versions may still hold several, and the most recently collected
+// one has the freshest like and reply counts.
 function commentsForExport(items) {
     const videoAuthors = {};
     for (const item of items) {
@@ -249,7 +250,8 @@ function commentsForExport(items) {
     return latestById(items.filter(isComment)).map(item => toApifyComment(item, videoAuthors));
 }
 
-// Keeps the most recent observation of each item ID; revisits create new rows.
+// Keeps the most recent observation of each item ID; a revisited video has a
+// row per visit.
 function latestById(items) {
     const latest = new Map();
     for (const item of items) {

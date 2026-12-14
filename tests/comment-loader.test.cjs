@@ -270,13 +270,28 @@ test('a later run skips threads read to their end before, and records new ones',
     // Thread 0 was finished by an earlier run (TikTok served 1 of 4 replies).
     env.known = async () => ({top: [], replies: {0: ['0-x']}, finished: ['0']});
     const saved = [];
-    env.threadsDone = async (videoId, ids) => { saved.push(...ids); };
+    env.saveProgress = async (videoId, ids) => { saved.push(...ids); };
     const loader = factory()(env);
     loader.command({action: 'start'});
     await settle(loader);
     const threads = env.requests.filter(([path]) => path.endsWith('/reply/')).map(([, params]) => params.comment_id);
     assert.deepEqual([...new Set(threads)], ['3']);
     assert.deepEqual(saved, ['3']);
+});
+
+test('a later run continues at the saved list position and saves its own', async () => {
+    const env = apiEnv({total: 200});
+    env.known = async () => ({top: [], replies: {}, finished: [], cursor: 100});
+    const cursors = [];
+    env.saveProgress = async (videoId, threads, cursor) => { if (cursor) cursors.push(cursor); };
+    const loader = factory()(env);
+    loader.command({action: 'start'});
+    const status = await settle(loader);
+    const walk = env.requests.filter(([path]) => path === '/api/comment/list/').map(([, params]) => params.cursor);
+    // From 100 to the end; the first 100 were missing, so the second pass reads from the top.
+    assert.deepEqual(walk, [100, 150, 200, 0, 50, 100, 150, 200]);
+    assert.deepEqual([status.comments, status.pass], [200, 2]);
+    assert.deepEqual(cursors.slice(0, 2), [150, 200]);
 });
 
 test('a short first pass triggers a second pass that fills the gap', async () => {

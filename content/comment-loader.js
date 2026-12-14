@@ -213,10 +213,15 @@
         // replies than it announces), and by this run since the last save.
         let finished = new Set();
         let finishedNow = [];
+        // Where an earlier run's walk of the comment list got to: every page
+        // before it and its reply threads were done. Positions shift as TikTok
+        // re-ranks comments; the second pass, from the top, catches those.
+        let resumeAt = 0;
 
         function seed(known) {
             if (!known) return;
             finished = new Set((known.finished || []).map(String));
+            resumeAt = Number(known.cursor) > 0 ? Number(known.cursor) : 0;
             for (const cid of known.top || []) topIds.add(String(cid));
             for (const [parent, cids] of Object.entries(known.replies || {})) for (const cid of cids) thread(parent).add(String(cid));
             const replies = [...threads.values()].reduce((sum, ids) => sum + ids.size, 0);
@@ -230,9 +235,9 @@
         // One walk through the top-level list, loading the reply threads that
         // `wantReplies` selects. Returns null when the list ended, otherwise
         // the reason it stopped early.
-        async function walkComments(videoId, first, options, startPath, wantReplies) {
+        async function walkComments(videoId, first, start, options, startPath, wantReplies) {
             let page = first;
-            let cursor = 0;
+            let cursor = start;
             for (;;) {
                 const comments = Array.isArray(page.comments) ? page.comments : [];
                 countPage(comments, null);
@@ -251,7 +256,10 @@
                     const ids = comments.filter(comment => comment && comment.cid != null && Number(comment.reply_comment_total) > 0 &&
                         wantReplies(String(comment.cid), Number(comment.reply_comment_total))).map(comment => String(comment.cid));
                     reason = await loadThreads(videoId, ids, startPath);
-                    if (finishedNow.length && env.threadsDone) await env.threadsDone(videoId, finishedNow.splice(0)).catch(() => {});
+                }
+                // This page and its threads are done (unless a thread stopped).
+                if (env.saveProgress && (finishedNow.length || (more && !reason))) {
+                    await env.saveProgress(videoId, finishedNow.splice(0), more && !reason ? next : null).catch(() => {});
                 }
                 page = await nextPage;
                 if (reason) return reason;
@@ -276,12 +284,12 @@
             // TikTok embeds) are not requested again: a retried large video
             // resumes instead of starting over.
             const missing = (parentId, expected) => !finished.has(parentId) && thread(parentId).size < expected;
-            let reason = await walkComments(videoId, first, options, startPath, missing);
+            let reason = await walkComments(videoId, first, resumeAt, options, startPath, missing);
             if (!reason && options.includeReplies && options.max === Infinity && incomplete()) {
                 update({pass: 2, message: 'Checking for comments missed in the first pass…'});
                 await env.sleep(env.apiDelay());
                 const again = await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE});
-                reason = again ? await walkComments(videoId, again, options, startPath, missing) : interrupted(startPath) || REFUSED;
+                reason = again ? await walkComments(videoId, again, 0, options, startPath, missing) : interrupted(startPath) || REFUSED;
             }
             if (reason) return finish(stopState(reason), reason);
             if (!incomplete()) return finish('done', 'All comments loaded.');
@@ -364,11 +372,12 @@
                 if (env.known) seed(await env.known(videoId).catch(() => null));
                 if (!status.total) update({total: env.pageCommentCount(videoId)});
             }
-            const first = videoId ? await request(COMMENT_LIST, {aweme_id: videoId, cursor: 0, count: PAGE_SIZE}) : null;
+            if (resumeAt) update({message: `Continuing at position ${resumeAt} of the comment list…`});
+            const first = videoId ? await request(COMMENT_LIST, {aweme_id: videoId, cursor: resumeAt, count: PAGE_SIZE}) : null;
             if (first) {
                 const total = Number(first.total);
                 if (!status.total && Number.isFinite(total) && total > 0) update({total});
-                update({mode: 'api', message: 'Loading comments directly from TikTok…'});
+                update({mode: 'api', message: resumeAt ? `Loading comments directly from TikTok, from position ${resumeAt}…` : 'Loading comments directly from TikTok…'});
                 return runApi(videoId, first, options, startPath);
             }
             // A batch run in the background has no page to scroll.
@@ -389,6 +398,7 @@
             samples = [];
             finished = new Set();
             finishedNow = [];
+            resumeAt = 0;
             run(message.options || {}, runPath)
                 .catch(error => finish('error', String(error && error.message || error)))
                 .finally(() => {
@@ -519,7 +529,7 @@
             // ones that carry the browser's TikTok cookies.
             fetchPage: (path, params) => browser.runtime.sendMessage({type: 'tidal-direct-get', path, params}),
             known: videoId => browser.runtime.sendMessage({type: 'tidal-known-comments', videoId}),
-            threadsDone: (videoId, ids) => browser.runtime.sendMessage({type: 'tidal-threads-done', videoId, ids}),
+            saveProgress: (videoId, threads, cursor) => browser.runtime.sendMessage({type: 'tidal-video-progress', videoId, threads, cursor}),
             counts: () => ({comments: all(SELECTORS.topComment).length, replies: all(SELECTORS.reply).length,
                 videos: all(SELECTORS.hashtagVideo).length}),
             openComments() {

@@ -8,6 +8,11 @@ function harness(options={}) {
     const tables = options.tables || {};
     const get=(r,key)=>key.split('.').reduce((v,k)=>v==null?v:v[k],r);
     // A compound index '[a+b.c]': the row's key, or null when a part is missing.
+    // IndexedDB key order: numbers < strings < arrays (Dexie.minKey/maxKey are -Infinity and [[]]).
+    const rank=v=>typeof v==='number'?0:typeof v==='string'?1:2;
+    const cmp=(a,b)=>{ if(rank(a)!==rank(b)) return rank(a)-rank(b);
+        if(Array.isArray(a)){ for(let i=0;i<Math.min(a.length,b.length);i++){const c=cmp(a[i],b[i]); if(c) return c;} return a.length-b.length; }
+        return a<b?-1:a>b?1:0; };
     const compound=index=>r=>{const parts=index.slice(1,-1).split('+').map(k=>get(r,k));return parts.every(v=>v!=null)?parts:null;};
     function table(name) {
         const rows = tables[name] ? tables[name].rows : [];
@@ -17,6 +22,7 @@ function harness(options={}) {
             async add(row) { const id=rows.length+1; rows.push({...row,id}); return id; },
             async update(id, values) { Object.assign(rows.find(r=>r.id===id)||{}, values); },
             async clear() { rows.length=0; },
+            async bulkDelete(ids) { for(let i=rows.length-1;i>=0;i--) if(ids.includes(rows[i].id)) rows.splice(i,1); },
             toCollection() { return {async modify(fn) { rows.forEach(fn); }}; },
             async count() { return rows.length; },
             // where({a,b}), where('data.x').equals(v)/anyOf([..]), where('[a+b]').between([x,min],[x,max]);
@@ -26,11 +32,13 @@ function harness(options={}) {
                     filter(fn) { const prev=predicate; predicate=r=>prev(r)&&fn(r); return this; },
                     async first() { if(options.beforeFirst) await options.beforeFirst(name); return rows.find(predicate); },
                     async toArray() { return rows.filter(predicate); },
+                    async keys() { return rows.filter(predicate).map(query.startsWith?.('[')?compound(query):r=>get(r,query)); },
+                    async each(fn) { rows.filter(predicate).forEach(fn); },
                     async count() { return rows.filter(predicate).length; },
                     async delete() { for(let i=rows.length-1;i>=0;i--) if(predicate(rows[i])) rows.splice(i,1); }
                 });
                 if(typeof query==='string') return {equals:v=>collection(r=>get(r,query)===v), anyOf:vs=>collection(r=>vs.includes(get(r,query))),
-                    between:lo=>collection(r=>{const key=compound(query)(r);return key!=null&&key[0]===lo[0];}),
+                    between:(lo,hi)=>collection(r=>{const key=compound(query)(r);return key!=null&&cmp(key,lo)>=0&&cmp(key,hi)<0;}),
                     startsWith:prefix=>collection(r=>String(get(r,query)).startsWith(prefix))};
                 return collection(r=>Object.entries(query).every(([k,v])=>r[k]===v));
             },
@@ -40,7 +48,7 @@ function harness(options={}) {
         };
     }
     class Dexie { static minKey=-Infinity; static maxKey=[[]]; constructor() { for(const name of ['items','nav','settings']) this[name]=tables[name]=table(name); }
-        version(){return {stores(){}};} async transaction(...args){ return args.at(-1)(); } }
+        version(){return {stores(){return {upgrade(){}};}};} async transaction(...args){ return args.at(-1)(); } }
     let filter, beforeRequestListener, messageListener;
     const downloads=[], injected=[], texts={}, badge={}, opened=[];
     const context={Dexie, console, navigator:{userAgent:'test'}, TextDecoder, URL,
@@ -349,11 +357,12 @@ test('batch refuses to run while TikTok capture is off',async()=>{
 test('collection counts come from indexes and separate download issues',async()=>{
     const {zs,tables}=harness();await zs.ready;
     const video=(id,status,extra={})=>({item_id:id,source_platform:'tiktok.com',download_status:status,data:{_tt_type:'video',id},...extra});
-    tables.items.rows.push(video('1','complete'),video('2','pending'),video('3','partial'),video('4',undefined),
+    // Video 1 was visited twice (one visit failed); 2 failed, then is pending again.
+    tables.items.rows.push(video('1','complete'),video('1','failed'),video('2','pending'),video('2','failed'),video('3','partial'),video('4',undefined),
         video('5','not_applicable',{candidate_hashtag:'afd'}),video('5','not_applicable',{candidate_hashtag:'cdu'}),
         {item_id:'c',source_platform:'tiktok.com',download_status:'not_applicable',data:{_tt_type:'comment',aweme_id:'1'}});
     assert.deepEqual(JSON.parse(JSON.stringify(await zs.collection_stats())),
-        {total:7,media:4,comments:1,candidates:1,downloads:{complete:1,pending:1,issues:1,unknown:1}});
+        {total:9,media:4,comments:1,candidates:1,downloads:{complete:1,pending:1,issues:1,unknown:1}});
 });
 test('batch saves each video\'s comments and the report to Downloads',async()=>{
     const {zs,tables,texts}=await batchHarness({});
@@ -529,14 +538,29 @@ test('a dashboard search scrolls the hashtag page in a background tab',async()=>
     assert.equal((await zs.search_status()).tag,'bundestag');
 });
 
-test('finished reply threads are remembered per video and cleared with the collection',async()=>{
+test('a video\'s progress (finished threads, list position) is remembered and cleared with the collection',async()=>{
     const {zs,tables}=harness();await zs.ready;
-    await zs.finished_threads_add('700',['c1','c2']);await zs.finished_threads_add('700',['c2',3]);
-    assert.deepEqual(JSON.parse(JSON.stringify((await zs.known_comments('700')).finished)),['c1','c2','3']);
-    assert.deepEqual(JSON.parse(JSON.stringify((await zs.known_comments('701')).finished)),[]);
+    await zs.video_progress_save('700',['c1','c2'],150);await zs.video_progress_save('700',['c2',3],null);
+    const known=JSON.parse(JSON.stringify(await zs.known_comments('700')));
+    assert.deepEqual([known.finished,known.cursor],[['c1','c2','3'],150]);
+    assert.deepEqual(JSON.parse(JSON.stringify(await zs.known_comments('701'))).cursor,0);
     tables.items.rows.push({id:1,item_id:'c1',data:{_tt_type:'comment',aweme_id:'700',cid:'c1'}});
     await zs.clear_collection();
     assert.equal(tables.items.rows.length,0);
-    assert.equal(tables.settings.rows.some(row=>row.key.startsWith('finished-threads:')),false);
+    assert.equal(tables.settings.rows.some(row=>/^(finished-threads|list-cursor):/.test(row.key)),false);
     assert.ok(tables.settings.rows.some(row=>row.key==='session'));
+});
+
+test('a comment has one row: a later visit updates it, and old duplicates are removed',async()=>{
+    const {zs,tables,context}=harness({tabUrl:'https://www.tiktok.com/@a/video/700'});await zs.ready;
+    let likes=1;
+    zs.register_module('TikTok','tiktok.com',()=>[{id:'c1',cid:'c1',_tt_type:'comment',aweme_id:'700',digg_count:likes}]);
+    const parse=()=>zs.parse_request('{}','','https://www.tiktok.com/api/comment/list/',2);
+    await parse();await zs.nav_handler(2);likes=5;await parse();await zs.nav_handler(2);await parse();
+    assert.deepEqual(tables.items.rows.map(row=>[row.item_id,row.data.digg_count]),[['c1',5]]);
+    // Rows stored by earlier versions: the newest of each comment stays.
+    const row=(id,item_id,time)=>({id,item_id,source_platform:'tiktok.com',timestamp_collected:time,data:{_tt_type:'comment',cid:item_id}});
+    tables.items.rows.push(row(10,'c2',1),row(11,'c2',3),row(12,'c2',2),{id:13,item_id:'v',timestamp_collected:1,source_platform:'tiktok.com',data:{_tt_type:'video'}});
+    assert.equal(await context.dedupeComments(tables.items),2);
+    assert.deepEqual(tables.items.rows.map(row=>row.id).slice(1),[11,13]);
 });

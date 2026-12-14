@@ -14,6 +14,28 @@ db.version(2).stores({
 db.version(3).stores({
     items: '++id, item_id, nav_index, source_platform, download_status, data._tt_type, data.aweme_id, [candidate_hashtag+item_id], [data.aweme_id+item_id]'
 });
+// 2.14: unique videos per download status for the counts, and one row per
+// comment. Earlier versions stored a comment again on every visit and every
+// resumed run; the upgrade keeps the newest copy of each (once, at start).
+db.version(4).stores({
+    items: '++id, item_id, nav_index, source_platform, download_status, data._tt_type, data.aweme_id, [candidate_hashtag+item_id], [data.aweme_id+item_id], [download_status+item_id]'
+}).upgrade(tx => dedupeComments(tx.table('items')));
+
+// Deletes all but the newest row of each comment; returns how many went.
+async function dedupeComments(items) {
+    const newest = new Map();
+    const remove = [];
+    await items.where('data._tt_type').equals('comment').each(row => {
+        const key = `${row.source_platform}|${row.item_id}`;
+        const kept = newest.get(key);
+        const mine = {id: row.id, time: row.timestamp_collected || 0};
+        if (!kept) newest.set(key, mine);
+        else if (mine.time >= kept.time) { remove.push(kept.id); newest.set(key, mine); }
+        else remove.push(mine.id);
+    });
+    await items.bulkDelete(remove);
+    return remove.length;
+}
 
 window.zeeschuimer = {
     modules: {}, session: null, tab_url_map: {}, queue: Promise.resolve(), download_jobs: new Map(),
@@ -221,8 +243,12 @@ window.zeeschuimer = {
                 stored++;
                 // Serialized response processing makes this check and insert atomic
                 // relative to other capture jobs, and scopes IDs by platform.
-                const existing = await db.items.where({item_id, nav_index})
-                    .filter(row => row.source_platform === platform).first();
+                // A video gets a row per visit (an observation); a comment has
+                // one row, which later captures update.
+                const existing = item._tt_type === 'comment'
+                    ? await db.items.where('item_id').equals(item_id)
+                        .filter(row => row.source_platform === platform && Boolean(row.data) && row.data._tt_type === 'comment').first()
+                    : await db.items.where({item_id, nav_index}).filter(row => row.source_platform === platform).first();
                 if (existing && JSON.stringify(existing.data) === JSON.stringify(item)) continue;
                 // Detail responses may add media URLs missing from a profile grid.
                 const data = existing ? {...existing.data} : {};
@@ -258,18 +284,30 @@ window.zeeschuimer = {
     },
     // Counts for the popup, read from indexes only: it polls every 2 s, and
     // loading every row (each with a comment's raw JSON) slows down as the
-    // collection grows. Media records are all rows except comments and
-    // hashtag candidates, which are stored as 'not_applicable'.
+    // collection grows. Media are captured videos, counted once however often
+    // they were visited; comments and hashtag candidates are stored as
+    // 'not_applicable'. A video counts as saved if any visit saved it.
     async collection_stats() {
         await this.ready;
-        const status = values => db.items.where('download_status').anyOf(values).count();
-        const [total, comments, metadataOnly, complete, pending, issues, candidateKeys] = await Promise.all([
+        const statusIds = range => db.items.where('[download_status+item_id]').between(...range).keys();
+        const [total, comments, metadataOnly, below, above, candidateKeys] = await Promise.all([
             db.items.count(), db.items.where('data._tt_type').equals('comment').count(),
-            status(['not_applicable']), status(['complete']), status(['pending']), status(['failed', 'partial', 'error']),
+            db.items.where('download_status').equals('not_applicable').count(),
+            statusIds([[Dexie.minKey, Dexie.minKey], ['not_applicable', Dexie.minKey]]),
+            statusIds([['not_applicable', Dexie.maxKey], [Dexie.maxKey, Dexie.maxKey]]),
             db.items.orderBy('[candidate_hashtag+item_id]').keys()]);
-        const media = total - metadataOnly;
+        const keys = [...below, ...above];
+        const ids = status => new Set(keys.filter(([value]) => status.includes(value)).map(([, id]) => id));
+        const complete = ids(['complete']);
+        const pending = [...ids(['pending'])].filter(id => !complete.has(id));
+        const issues = [...ids(['failed', 'partial', 'error'])].filter(id => !complete.has(id) && !pending.includes(id));
+        // Rows from early versions without a download status are not in the
+        // index; each counts as one unverified video.
+        const legacy = total - metadataOnly - keys.length;
+        const media = new Set(keys.map(([, id]) => id)).size + legacy;
         return {total, media, comments, candidates: new Set(candidateKeys.map(key => key[1])).size,
-            downloads: {complete, pending, issues, unknown: media - complete - pending - issues}};
+            downloads: {complete: complete.size, pending: pending.length, issues: issues.length,
+                unknown: media - complete.size - pending.length - issues.length}};
     },
     // The dashboard's hashtags: every hashtag with candidates, and how many.
     async dashboard_hashtags() {
@@ -374,18 +412,23 @@ window.zeeschuimer = {
             if (parent) (known.replies[parent] = known.replies[parent] || []).push(String(data.cid));
             else known.top.push(String(data.cid));
         }
-        const finished = await db.settings.get(`finished-threads:${videoId}`);
+        const [finished, cursor] = await Promise.all([db.settings.get(`finished-threads:${videoId}`), db.settings.get(`list-cursor:${videoId}`)]);
         known.finished = finished ? finished.value : [];
+        known.cursor = cursor ? cursor.value : 0;
         return known;
     },
-    // Reply threads of a video that a loader read to their end, so a later
-    // run skips them (see `finished` in the loader). Kept in settings and
-    // cleared with the collection (clear_collection).
-    async finished_threads_add(videoId, ids) {
-        const key = `finished-threads:${videoId}`;
+    // A loader's progress on a video, so a later run resumes it (see seed()
+    // in the loader): reply threads read to their end, and the comment-list
+    // position up to which every page and its threads are done. Kept in
+    // settings and cleared with the collection (clear_collection).
+    async video_progress_save(videoId, threadIds, cursor) {
         await db.transaction('rw', db.settings, async () => {
-            const row = await db.settings.get(key);
-            await db.settings.put({key, value: [...new Set([...(row ? row.value : []), ...ids.map(String)])]});
+            if (threadIds && threadIds.length) {
+                const key = `finished-threads:${videoId}`;
+                const row = await db.settings.get(key);
+                await db.settings.put({key, value: [...new Set([...(row ? row.value : []), ...threadIds.map(String)])]});
+            }
+            if (Number(cursor) > 0) await db.settings.put({key: `list-cursor:${videoId}`, value: Number(cursor)});
         });
     },
     // "Clear metadata": the collection and what the loaders remember about
@@ -393,7 +436,7 @@ window.zeeschuimer = {
     clear_collection() {
         return this.enqueue(async () => {
             await db.items.clear();
-            await db.settings.where('key').startsWith('finished-threads:').delete();
+            for (const prefix of ['finished-threads:', 'list-cursor:']) await db.settings.where('key').startsWith(prefix).delete();
         });
     },
     // The loader runs inside the TikTok tab; injecting it again is a no-op
@@ -454,7 +497,9 @@ browser.runtime.onMessage.addListener((message, sender) => {
     if (!message || sender.id !== browser.runtime.id || !sender.tab) return undefined;
     if (message.type === 'tidal-direct-get') return zeeschuimer.direct_get(message, sender.tab);
     if (message.type === 'tidal-known-comments') return zeeschuimer.known_comments(message.videoId);
-    if (message.type === 'tidal-threads-done' && Array.isArray(message.ids)) return zeeschuimer.finished_threads_add(String(message.videoId), message.ids);
+    if (message.type === 'tidal-video-progress') {
+        return zeeschuimer.video_progress_save(String(message.videoId), Array.isArray(message.threads) ? message.threads : [], message.cursor);
+    }
     return undefined;
 });
 browser.tabs.onRemoved.addListener(tabId => {
