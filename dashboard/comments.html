@@ -13,32 +13,35 @@
         <a id="back" href="dashboard.html" class="back">← Dashboard</a>
     </header>
 
-    <section class="video box">
-        <div class="player-box">
+    <!-- The video on the left; its details and the charts beside it. -->
+    <div class="overview">
+        <section class="box player-box" aria-label="Video">
             <video id="player" class="player" controls playsinline preload="none" aria-label="The video"></video>
             <p id="player-note" class="muted sub">Loading the video from TikTok…</p>
-        </div>
-        <div>
-            <p id="video-who" class="muted"></p>
-            <p id="video-desc"></p>
-            <p id="stats" class="figures"></p>
-            <p id="run-note" class="line muted" hidden></p>
-            <p class="line"><a id="video-link" target="_blank" rel="noopener">Open on TikTok ↗</a></p>
-        </div>
-    </section>
+        </section>
+        <div class="side">
+            <section class="video box">
+                <p id="video-who" class="muted"></p>
+                <p id="video-desc"></p>
+                <p id="stats" class="figures"></p>
+                <p id="run-note" class="line muted" hidden></p>
+                <p class="line"><a id="video-link" target="_blank" rel="noopener">Open on TikTok ↗</a></p>
+            </section>
 
-    <div id="charts" class="charts" hidden>
-        <section class="chart box" aria-labelledby="timeline-title">
-            <h2 id="timeline-title">Comments over time</h2>
-            <p id="timeline-sub" class="muted sub"></p>
-            <div id="timeline" class="plot"></div>
-            <details class="table-view"><summary>Show as table</summary><table id="timeline-table"></table></details>
-        </section>
-        <section class="chart box" aria-labelledby="top-title">
-            <h2 id="top-title">Most active commenters</h2>
-            <p class="muted sub">Comments and replies written. Click a name to read them.</p>
-            <ol id="top" class="top"></ol>
-        </section>
+            <div id="charts" class="charts" hidden>
+                <section class="chart box" aria-labelledby="timeline-title">
+                    <h2 id="timeline-title">Comments over time</h2>
+                    <p id="timeline-sub" class="muted sub"></p>
+                    <div id="timeline" class="plot"></div>
+                    <details class="table-view"><summary>Show as table</summary><table id="timeline-table"></table></details>
+                </section>
+                <section class="chart box" aria-labelledby="top-title">
+                    <h2 id="top-title">Most active commenters</h2>
+                    <p class="muted sub">Comments and replies written. Click a name to read them.</p>
+                    <ol id="top" class="top"></ol>
+                </section>
+            </div>
+        </div>
     </div>
 
     <div class="toolbar">
