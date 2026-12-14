@@ -66,7 +66,8 @@ function duration(from, to) {
 // One line under the title: where the job is.
 function jobStatus(job) {
     if (job.state === 'searching') return `${plural(job.search.found || 0, 'video')} found so far`;
-    if (job.state === 'queued' || (job.type === 'hashtag' && !job.sample)) return job.state === 'queued' ? 'Waits for the running job' : '';
+    if (job.state === 'queued') return 'Waits for the running job';
+    if (!job.total) return '';
     if (job.state === 'review') return `${plural(job.total, 'video')} found`;
     const summary = batchSummary({...job, name: ''});
     return [summary.progress.replace(/^[^·]+· /, ''), summary.detail].filter(Boolean).join(' · ');
@@ -94,8 +95,8 @@ function jobDetails(job) {
     if (job.limits) add('Limits', `comments per video: ${limitText(job.limits.commentsPerVideo)}; replies per comment: ${limitText(job.limits.repliesPerComment, 'none')}`);
     add('Created', when(job.createdAt));
     add('Started', job.startedAt && when(job.startedAt));
-    add('Finished', job.finishedAt && `${when(job.finishedAt)} (${duration(job.startedAt, job.finishedAt)} in all)`);
-    if (job.startedAt && job.total && job.sample) {
+    add('Finished', job.finishedAt && `${when(job.finishedAt)}${job.startedAt ? ` (${duration(job.startedAt, job.finishedAt)} in all)` : ''}`);
+    if (job.total) {
         add('Videos', `${full(job.done)} done, ${full(job.failed)} failed, ${full(job.skipped)} skipped, ${full(job.pending)} to go`);
     }
     if (job.collected) {
@@ -123,8 +124,9 @@ function jobActions(job) {
     if (job.state === 'review') actions.push([`Collect comments for all ${full(job.total)}`, () => zs.job_collect(job.id)]);
     if (job.state === 'paused') actions.push(['Resume', () => zs.job_start(job.id)]);
     if (job.state === 'queued' || job.state === 'ready') actions.push(['Start', () => zs.job_start(job.id)]);
-    if (job.sample && job.startedAt) actions.push(['Save Apify JSON', () => zs.run_save_apify(job.id)]);
-    if (job.sample) actions.push(['Open folder', () => zs.run_show_folder(job.id)]);
+    const collecting = job.total && !['queued', 'review'].includes(job.state);
+    if (collecting) actions.push(['Save Apify JSON', () => zs.run_save_apify(job.id)]);
+    if (job.total) actions.push(['Open folder', () => zs.run_show_folder(job.id)]);
     if (!['running', 'searching'].includes(job.state)) actions.push(['Remove', () => zs.job_remove(job.id), 'Removes the job from this list; its files and collected data stay.']);
     return actions;
 }
@@ -166,7 +168,7 @@ function renderJobs(hashtags, stats) {
     }
     $('jobs').replaceChildren(...jobs.map(job => listItem({key: `job:${job.id}`, title: jobTitle(job), state: job.state,
         status: [jobStatus(job), job.name].filter(Boolean).join(' · '), actions: jobActions(job),
-        fraction: job.sample && job.startedAt ? batchSummary(job).fraction || 0 : null,
+        fraction: job.total && !['queued', 'review'].includes(job.state) ? batchSummary(job).fraction || 0 : null,
         details: `job:${job.id}` === view ? jobDetails(job) : null})));
     if (!jobs.length) $('jobs').append(el('li', 'job muted', 'No jobs yet. Add one above.'));
     const span = ({first, last}) => first ? ` · found ${new Date(first).toISOString().slice(0, 10)}${last - first > 86400000 ? ` – ${new Date(last).toISOString().slice(0, 10)}` : ''}` : '';
