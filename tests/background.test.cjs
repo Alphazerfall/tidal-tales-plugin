@@ -54,7 +54,7 @@ function harness(options={}) {
     const context={Dexie, console, navigator:{userAgent:'test'}, TextDecoder, URL,
         tidalStorage:{async save(row){downloads.push(row);return {download_status:'complete',local_files:[]};},
             async saveText(filename,text){texts[filename]=text;return {status:options.saveTextStatus||'complete'};}},
-        browser:{tabs:{get:async()=>({url:options.tabUrl||'https://www.tiktok.com/'}),onRemoved:{addListener(){}},
+        browser:{tabs:{get:async()=>({url:(typeof options.tabUrl==='function'?options.tabUrl():options.tabUrl)||'https://www.tiktok.com/'}),onRemoved:{addListener(){}},
                 create:async details=>{opened.push(details.url);return {id:7};},
                 onUpdated:{addListener(){},removeListener(){}},
                 executeScript:async(tabId,details)=>{injected.push([tabId,details]);return [{state:'running'}];}},
@@ -255,18 +255,32 @@ test('directly fetched pages are stored and report how many items were stored',a
     assert.equal(send(get,{id:'other',tab}),undefined);
 });
 
-test('comment loader auto-starts once per opened video when enabled',async()=>{
-    const {zs,injected}=harness();await zs.ready;
-    const open=url=>zs.autoload_comments({tabId:3,frameId:0,url});
+test('opened videos load in the background once; auto-started ones stop when the tab moves on',async()=>{
+    let url='https://www.tiktok.com/foryou';
+    const {zs,injected,context}=harness({tabUrl:()=>url});await zs.ready;
+    // TikTok never answers here, so every started loader stays running.
+    context.AbortSignal={timeout:()=>({})};context.fetch=()=>new Promise(()=>{});
+    const open=next=>{url=next;return zs.autoload_comments({tabId:3,frameId:0,url});};
+    const state=id=>zs.video_loaders[id].loader.command({action:'status'});
     await open('https://www.tiktok.com/foryou');
     await open('https://www.tiktok.com/@alice/video/700');
     await open('https://www.tiktok.com/@alice/video/700?is_from_webapp=1');
-    assert.equal(injected.length,2);
-    assert.match(injected[1][1].code,/"action":"start"/);
-    // Direct requests are on by default.
-    assert.match(injected[1][1].code,/"direct":true/);
-    await zs.setCaptureSettings({options:{autoLoadComments:false}});
+    assert.deepEqual([Object.keys(zs.video_loaders),injected.length,state('700').state],[['700'],0,'running']);
+    // The tab moves on: the auto-started loader stops; a manual start runs on.
     await open('https://www.tiktok.com/@alice/video/701');
+    assert.equal(state('700').message,'Stopping…');
+    await zs.loader_command(3,{action:'start',manual:true});
+    await open('https://www.tiktok.com/@alice/video/702');
+    assert.deepEqual([state('701').state,state('701').message],['running','Loading the video details…']);
+    // The popup asks for the open video's loader.
+    assert.equal((await zs.loader_command(3,{action:'status'})).videoId,'702');
+    // With Direct requests off, the loader scrolls inside the tab.
+    await zs.setCaptureSettings({options:{cookielessRequests:false}});
+    await open('https://www.tiktok.com/@alice/video/703');
+    assert.equal(injected.length,2);
+    assert.match(injected[1][1].code,/"action":"start".*"direct":false/);
+    await zs.setCaptureSettings({options:{autoLoadComments:false}});
+    await open('https://www.tiktok.com/@alice/video/704');
     assert.equal(injected.length,2);
 });
 

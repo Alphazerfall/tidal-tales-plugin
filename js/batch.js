@@ -298,7 +298,7 @@ Object.assign(zeeschuimer, {
     // video page in one background tab. Returns the loader's command function.
     async batch_controller(item) {
         if (this.capture_settings.options.cookielessRequests) {
-            const loader = tidalCommentLoaderFactory(this.batch_env(item));
+            const loader = tidalCommentLoaderFactory(this.video_env(item));
             return async message => loader.command(message.action === 'start' ? {...message, options: {direct: true}} : message);
         }
         const tabId = await this.batch_open(item.url);
@@ -306,10 +306,12 @@ Object.assign(zeeschuimer, {
         return message => this.loader_command(tabId, message);
     },
 
-    // The loader's page interface for a video that is open nowhere: its
-    // requests are stored as if captured on the video's page (tab id -1).
-    // Without scroll, a refused request ends the run as refused.
-    batch_env(item) {
+    // The loader's page interface for a video loaded here in the background
+    // (a batch video, or an open video with Direct requests on, see
+    // loader_command): its requests are stored as if captured on the video's
+    // page (tab id -1). Without scroll, a refused request ends the run as
+    // refused.
+    video_env(item) {
         const page = {id: -1, url: item.url};
         return {
             now: () => Date.now(), path: () => new URL(item.url).pathname,

@@ -322,7 +322,8 @@ async function toggleLoader() {
     const running = loaderStatus && loaderStatus.state === 'running';
     const max = Math.max(0, Math.floor(Number(document.getElementById('loader-max').value) || 0));
     try {
-        loaderStatus = await loaderCommand(running ? {action: 'stop'} : {action: 'start', options: {
+        // manual: runs to its end even if TikTok moves the tab on.
+        loaderStatus = await loaderCommand(running ? {action: 'stop'} : {action: 'start', manual: true, options: {
             max, includeReplies: document.getElementById('loader-replies').checked
         }});
         setMessage('');

@@ -439,19 +439,56 @@ window.zeeschuimer = {
             for (const prefix of ['finished-threads:', 'list-cursor:']) await db.settings.where('key').startsWith(prefix).delete();
         });
     },
-    // The loader runs inside the TikTok tab; injecting it again is a no-op
-    // that only returns its status.
+    // Loaders of open videos with Direct requests on, keyed by video ID:
+    // {loader, manual}. tab_videos: the video each tab's loader is for.
+    video_loaders: {},
+    tab_videos: {},
+    // Commands the loader for a tab's page (popup, auto-load, hashtag search,
+    // batch in a tab). With Direct requests on, a video's loader runs here in
+    // the background, like a batch video (see video_env in batch.js): Firefox
+    // throttles timers in background tabs (measured ~3 s per request there),
+    // and TikTok moving the tab on to the next video does not stop it.
+    // Hashtag pages and scroll mode need the page, so their loader runs
+    // inside the tab; injecting it again is a no-op that returns its status.
     async loader_command(tabId, message) {
+        const direct = Boolean(this.capture_settings && this.capture_settings.options.cookielessRequests);
+        if (direct) {
+            const url = (await browser.tabs.get(tabId)).url;
+            const videoId = this.tiktok_video_id(url);
+            if (videoId) return this.video_loader_command(tabId, videoId, url, message);
+        }
         // Every start carries the Direct requests setting, whoever starts it
         // (popup, auto-load or batch).
         if (message.action === 'start') {
-            const direct = Boolean(this.capture_settings && this.capture_settings.options.cookielessRequests);
             message = Object.assign({}, message, {options: Object.assign({}, message.options, {direct})});
         }
         await browser.tabs.executeScript(tabId, {file: '/content/comment-loader.js'});
         const [status] = await browser.tabs.executeScript(tabId,
             {code: `tidalCommentLoader.command(${JSON.stringify(message)})`});
         return status;
+    },
+    // A loader started with the popup's button (manual) runs to its end. One
+    // that auto-load started stops when its tab opens another video or
+    // closes, as browsing past a video did when it ran in the tab.
+    video_loader_command(tabId, videoId, url, message) {
+        let entry = this.video_loaders[videoId];
+        if (message.action === 'start') {
+            const previous = this.tab_videos[tabId];
+            if (previous && previous !== videoId) this.release_tab_loader(tabId);
+            this.tab_videos[tabId] = videoId;
+            if (!entry) {
+                entry = this.video_loaders[videoId] = {manual: false,
+                    loader: tidalCommentLoaderFactory(this.video_env({videoId, url: url.split(/[?#]/)[0]}))};
+            }
+            if (message.manual) entry.manual = true;
+            return entry.loader.command({...message, options: {...message.options, direct: true}});
+        }
+        return entry ? entry.loader.command(message) : {state: 'idle'};
+    },
+    release_tab_loader(tabId) {
+        const entry = this.video_loaders[this.tab_videos[tabId]];
+        if (entry && !entry.manual) entry.loader.command({action: 'stop'});
+        delete this.tab_videos[tabId];
     },
     async autoload_comments(details) {
         if (details.frameId !== 0) return;
@@ -503,6 +540,7 @@ browser.runtime.onMessage.addListener((message, sender) => {
     return undefined;
 });
 browser.tabs.onRemoved.addListener(tabId => {
+    zeeschuimer.release_tab_loader(tabId);
     delete zeeschuimer.tab_url_map[tabId];
     delete zeeschuimer.autoloaded[tabId];
 });
