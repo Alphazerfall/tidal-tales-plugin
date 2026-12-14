@@ -107,8 +107,7 @@ function jobDetails(job) {
     }
     if (job.client) {
         const firefox = (job.client.user_agent.match(/Firefox\/[\d.]+/) || [job.client.user_agent])[0];
-        add('Client', `${firefox}, add-on ${job.client.plugin_version}, language ${job.client.language}, ${job.client.time_zone}, ` +
-            `direct requests ${job.client.direct_requests ? 'on' : 'off'}`);
+        add('Client', `${firefox}, add-on ${job.client.plugin_version}, language ${job.client.language}, ${job.client.time_zone}`);
     }
     add('Last message', job.message);
     const list = el('dl', 'job-details');

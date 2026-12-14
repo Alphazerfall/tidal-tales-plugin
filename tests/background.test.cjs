@@ -76,7 +76,7 @@ test('navigation index increments and ignores subframes',async()=>{
 test('concurrent responses deduplicate IDs',async()=>{
     const {zs,tables,downloads}=harness();await zs.ready;
     await zs.setCaptureSettings({options:{openVideoOnly:false}});
-    zs.register_module('TikTok','tiktok.com',()=>[{id:'123',_tt_type:'video'}]);
+    zs.parse_tiktok=()=>[{id:'123',_tt_type:'video'}];
     const parse=()=>zs.parse_request('{}','https://www.tiktok.com/','https://www.tiktok.com/api/item/detail/',2);
     await Promise.all([zs.enqueue(parse),zs.enqueue(parse)]);
     assert.equal(tables.items.rows.length,1);assert.equal(downloads.length,1);
@@ -94,7 +94,7 @@ test('detail response enriches an existing row and queues another save',async()=
     const {zs,tables,downloads}=harness();await zs.ready;
     await zs.setCaptureSettings({options:{openVideoOnly:false}});
     let item={id:'123',_tt_type:'video',desc:'caption',images:[]};
-    zs.register_module('TikTok','tiktok.com',()=>[item]);
+    zs.parse_tiktok=()=>[item];
     const parse=()=>zs.parse_request('{}','https://www.tiktok.com/','https://www.tiktok.com/api/item/detail/',2);
     await zs.enqueue(parse);
     item={id:'123',_tt_type:'video',desc:null,images:[{url:'https://example.com/a.jpg'}]};
@@ -108,25 +108,26 @@ test('capture settings default to TikTok only, merge partial updates, and surviv
     const first=harness();await first.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await first.zs.getCaptureSettings())), {
         paused:false,modules:{tiktok:true,comments:true},
-        options:{openVideoOnly:true,autoLoadComments:true,cookielessRequests:true}
+        options:{openVideoOnly:true,autoLoadComments:true}
     });
     await first.zs.setCaptureSettings({modules:{comments:false},options:{autoLoadComments:false}});
     const second=harness({tables:first.tables});await second.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(await second.zs.getCaptureSettings())), {
         paused:false,modules:{tiktok:true,comments:false},
-        options:{openVideoOnly:true,autoLoadComments:false,cookielessRequests:true}
+        options:{openVideoOnly:true,autoLoadComments:false}
     });
-    await assert.rejects(second.zs.setCaptureSettings({options:{unknown:true}}),/Invalid capture option setting/);
+    // Unknown names are dropped, as when loading.
+    assert.deepEqual(JSON.parse(JSON.stringify((await second.zs.setCaptureSettings({options:{unknown:true}})).options)),{openVideoOnly:true,autoLoadComments:false});
     // Instagram switches saved by earlier versions are dropped on load.
     const old=harness({tables:{settings:{rows:[{key:'capture-settings',value:{modules:{stories:true,tiktok:false}}}]}}});await old.zs.ready;
     assert.deepEqual(JSON.parse(JSON.stringify(old.zs.capture_settings.modules)),{tiktok:false,comments:true});
-    await assert.rejects(old.zs.setCaptureSettings({modules:{reels:true}}),/Invalid capture module setting/);
+    assert.equal('reels' in (await old.zs.setCaptureSettings({modules:{reels:true}})).modules,false);
 });
 
 test('fully disabled platforms skip parsing and downloads',async()=>{
     const {zs,tables,downloads}=harness();await zs.ready;
     await zs.setCaptureSettings({modules:{tiktok:false,comments:false}});
-    let calls=0;zs.register_module('TikTok','tiktok.com',()=>{calls++;return [{id:'1',_tt_type:'video'}];});
+    let calls=0;zs.parse_tiktok=()=>{calls++;return [{id:'1',_tt_type:'video'}];};
     await zs.parse_request('{}','https://www.tiktok.com/','https://www.tiktok.com/api/item/detail',2);
     assert.equal(calls,0);assert.equal(tables.items.rows.length,0);assert.equal(downloads.length,0);
 });
@@ -145,22 +146,23 @@ test('capture is rechecked after an asynchronous duplicate lookup',async()=>{
     const {zs,tables,downloads}=harness({tabUrl:'https://www.tiktok.com/@a/video/1',beforeFirst:async name=>{
         if(name==='items' && blockItems){blockItems=false;reachedLookup();await lookupReleased;}
     }});await zs.ready;
-    zs.register_module('TikTok','tiktok.com',()=>[{id:'1',_tt_type:'video'}]);
+    zs.parse_tiktok=()=>[{id:'1',_tt_type:'video'}];
     const capture=zs.parse_request('{}','https://www.tiktok.com/','https://www.tiktok.com/api/item/detail',2);
     await lookupStarted;
     await zs.setCaptureSettings({modules:{tiktok:false}});releaseLookup();await capture;
     assert.equal(tables.items.rows.length,0);assert.equal(downloads.length,0);
 });
 
-test('capture settings reject inherited module names',async()=>{
+test('capture settings ignore inherited module names',async()=>{
     const {zs}=harness();await zs.ready;
-    await assert.rejects(zs.setCaptureSettings({modules:{toString:false}}),/Invalid capture module setting/);
+    const settings=await zs.setCaptureSettings({modules:{toString:false,__proto__:{tiktok:false}}});
+    assert.deepEqual(JSON.parse(JSON.stringify(settings.modules)),{tiktok:true,comments:true});
 });
 
 test('pause and revision changes only allow future responses after resume',async()=>{
     const {zs,tables,getFilter}=harness();await zs.ready;
     await zs.setCaptureSettings({options:{openVideoOnly:false}});
-    zs.register_module('TikTok','tiktok.com',()=>[{id:'1',_tt_type:'video'}]);
+    zs.parse_tiktok=()=>[{id:'1',_tt_type:'video'}];
     await zs.setCaptureSettings({paused:true});
     zs.listener({requestId:'paused',tabId:1,url:'https://www.tiktok.com/api/item/detail'});
     assert.equal(getFilter(),undefined);
@@ -180,7 +182,7 @@ test('comments switch gates TikTok comments independently and never downloads th
     const {zs,tables,downloads}=harness();await zs.ready;
     await zs.setCaptureSettings({modules:{comments:false},options:{openVideoOnly:false}});
     let calls=0;
-    zs.register_module('TikTok','tiktok.com',()=>{calls++;return [{id:'v1',_tt_type:'video'},{id:'c1',_tt_type:'comment'}];});
+    zs.parse_tiktok=()=>{calls++;return [{id:'v1',_tt_type:'video'},{id:'c1',_tt_type:'comment'}];};
     const parse=()=>zs.parse_request('{}','https://www.tiktok.com/','https://www.tiktok.com/api/comment/list/',2);
     await parse();
     assert.deepEqual(tables.items.rows.map(row=>row.item_id),['v1']);
@@ -195,34 +197,32 @@ test('comments switch gates TikTok comments independently and never downloads th
 
 test('open-video option keeps only the video in the address bar and its comments',async()=>{
     const {zs,tables}=harness({tabUrl:'https://www.tiktok.com/@alice/video/700?lang=de'});await zs.ready;
-    zs.register_module('TikTok','tiktok.com',()=>[
+    zs.parse_tiktok=()=>[
         {id:'700',_tt_type:'video'},{id:'701',_tt_type:'video'},
         {id:'c1',_tt_type:'comment',aweme_id:'700'},{id:'c2',_tt_type:'comment',aweme_id:'701'}
-    ]);
+    ];
     await zs.parse_request('{}','','https://www.tiktok.com/api/related/item_list/',2);
     assert.deepEqual(tables.items.rows.map(row=>row.item_id),['700','c1']);
 
     const feed=harness({tabUrl:'https://www.tiktok.com/foryou'});await feed.zs.ready;
-    feed.zs.register_module('TikTok','tiktok.com',()=>[{id:'700',_tt_type:'video'}]);
+    feed.zs.parse_tiktok=()=>[{id:'700',_tt_type:'video'}];
     await feed.zs.parse_request('{}','','https://www.tiktok.com/api/recommend/item_list/',2);
     assert.equal(feed.tables.items.rows.length,0);
 });
 
 test('direct requests go out without cookies, only to known TikTok endpoints',async()=>{
-    // A 2.5 install saved directRequests:false; the renamed option still defaults to on.
-    const {zs,context,getMessageListener}=harness({tables:{settings:{rows:[{key:'capture-settings',
-        value:{paused:false,modules:{},options:{directRequests:false}}}]}}});await zs.ready;
-    assert.equal(zs.capture_settings.options.cookielessRequests,true);
+    // Options saved by older versions (2.5's directRequests) are dropped.
+    const {zs,context}=harness({tables:{settings:{rows:[{key:'capture-settings',
+        value:{paused:false,modules:{},options:{directRequests:false,cookielessRequests:false}}}]}}});await zs.ready;
+    assert.deepEqual(Object.keys(zs.capture_settings.options),['openVideoOnly','autoLoadComments']);
     const calls=[];
     context.AbortSignal={timeout:ms=>({ms})};
     context.fetch=async(url,init)=>{calls.push([url,init]);return {ok:true,status:200,text:async()=>'{"status_code":0}'};};
-    const send=(message,sender={id:'self',tab:{id:2}})=>getMessageListener()(message,sender);
+    const send=message=>zs.direct_get(message,{id:-1});
     const page=await send({type:'tidal-direct-get',path:'/api/comment/list/',params:{aweme_id:'700',cursor:0,count:50,'bad key':'x',obj:{}}});
     assert.deepEqual(JSON.parse(JSON.stringify(page)),{url:'https://www.tiktok.com/api/comment/list/?aid=1988&aweme_id=700&cursor=0&count=50',status:200,text:'{"status_code":0}',stored:0});
     assert.deepEqual([calls[0][1].credentials,calls[0][1].redirect,calls[0][1].signal.ms],['omit','error',15000]);
     await assert.rejects(send({type:'tidal-direct-get',path:'https://evil.example/api/comment/list/'}),/Unsupported/);
-    // Only the extension's loader in a tab may ask.
-    assert.equal(send({type:'tidal-direct-get',path:'/api/comment/list/'},{id:'self'}),undefined);
     assert.equal(calls.length,1);
     let refusals=0;
     context.fetch=async()=>{refusals++;return {ok:false,status:403,text:async()=>'denied'};};
@@ -242,18 +242,17 @@ test('direct requests go out without cookies, only to known TikTok endpoints',as
 });
 
 test('directly fetched pages are stored and report how many items were stored',async()=>{
-    const {zs,tables,context,getMessageListener}=harness({tabUrl:'https://www.tiktok.com/@alice/video/700'});await zs.ready;
-    zs.register_module('TikTok','tiktok.com',body=>JSON.parse(body).comments.map(cid=>({id:cid,_tt_type:'comment',aweme_id:'700'})));
+    const {zs,tables,context}=harness({tabUrl:'https://www.tiktok.com/@alice/video/700'});await zs.ready;
+    zs.parse_tiktok=body=>JSON.parse(body).comments.map(cid=>({id:cid,_tt_type:'comment',aweme_id:'700'}));
     context.AbortSignal={timeout:()=>null};
     context.fetch=async()=>({ok:true,status:200,text:async()=>JSON.stringify({comments:['1','2']})});
     const tab={id:2,url:'https://www.tiktok.com/@alice/video/700'};
-    const send=(message,sender={id:'self',tab})=>getMessageListener()(message,sender);
+    const send=message=>zs.direct_get(message,tab);
     const get={type:'tidal-direct-get',path:'/api/comment/list/',params:{aweme_id:'700'}};
     assert.equal((await send(get)).stored,2);
     // Already stored items still count as stored; nothing is duplicated.
     assert.equal((await send(get)).stored,2);
     assert.equal(tables.items.rows.length,2);
-    assert.equal(send(get,{id:'other',tab}),undefined);
 });
 
 test('opened videos load in the background once; auto-started ones stop when the tab moves on',async()=>{
@@ -275,19 +274,14 @@ test('opened videos load in the background once; auto-started ones stop when the
     assert.deepEqual([state('701').state,state('701').message],['running','Loading the video details…']);
     // The popup asks for the open video's loader.
     assert.equal((await zs.loader_command(3,{action:'status'})).videoId,'702');
-    // With Direct requests off, the loader scrolls inside the tab.
-    await zs.setCaptureSettings({options:{cookielessRequests:false}});
-    await open('https://www.tiktok.com/@alice/video/703');
-    assert.equal(injected.length,2);
-    assert.match(injected[1][1].code,/"action":"start".*"direct":false/);
     await zs.setCaptureSettings({options:{autoLoadComments:false}});
     await open('https://www.tiktok.com/@alice/video/704');
-    assert.equal(injected.length,2);
+    assert.equal(Object.keys(zs.video_loaders).includes('704'),false);
 });
 
 test('hashtag pages store listed videos as metadata-only candidates',async()=>{
     const {zs,tables,downloads}=harness({tabUrl:'https://www.tiktok.com/tag/Bundestag?lang=de'});await zs.ready;
-    zs.register_module('TikTok','tiktok.com',()=>[{id:'1',_tt_type:'video'},{id:'c1',_tt_type:'comment',aweme_id:'1'}]);
+    zs.parse_tiktok=()=>[{id:'1',_tt_type:'video'},{id:'c1',_tt_type:'comment',aweme_id:'1'}];
     await zs.parse_request('{}','','https://www.tiktok.com/api/challenge/item_list/',2);
     await Promise.all(zs.download_jobs.values());
     assert.deepEqual(tables.items.rows.map(row=>[row.item_id,row.candidate_hashtag,row.download_status]),[['1','bundestag','not_applicable']]);
@@ -296,7 +290,7 @@ test('hashtag pages store listed videos as metadata-only candidates',async()=>{
     // Without the open-video option, hashtag videos are captured fully but still tagged.
     const full=harness({tabUrl:'https://www.tiktok.com/tag/bundestag'});await full.zs.ready;
     await full.zs.setCaptureSettings({options:{openVideoOnly:false}});
-    full.zs.register_module('TikTok','tiktok.com',()=>[{id:'1',_tt_type:'video'}]);
+    full.zs.parse_tiktok=()=>[{id:'1',_tt_type:'video'}];
     await full.zs.parse_request('{}','','https://www.tiktok.com/api/challenge/item_list/',2);
     await Promise.all(full.zs.download_jobs.values());
     assert.equal(full.tables.items.rows[0].candidate_hashtag,'bundestag');
@@ -322,24 +316,23 @@ async function batchHarness(results, options={}) {
 test('batch list accepts URLs and IDs, skips duplicates and unusable lines',async()=>{
     const {zs,tables}=await batchHarness({});
     tables.items.rows.push({id:1,item_id:'555',source_platform:'tiktok.com',data:{author:{uniqueId:'carol'}}});
-    const result=await zs.batch_load(['https://www.tiktok.com/@alice/video/111?lang=de','https://www.tiktok.com/@bob/photo/222',
-        '111','555','999','not a url',''].join('\n'));
+    const result=await zs.job_create({source:'links',text:['https://www.tiktok.com/@alice/video/111?lang=de','https://www.tiktok.com/@bob/photo/222',
+        '111','555','999','not a url',''].join('\n')});
     // '111' as a second line is a duplicate of the first URL, not an unknown line.
-    assert.deepEqual(JSON.parse(JSON.stringify([result.queued,result.unknown])),[4,['not a url']]);
+    assert.deepEqual(JSON.parse(JSON.stringify([result.videos,result.unknown])),[4,['not a url']]);
     // An ID without a known author gets the placeholder author "_".
     assert.deepEqual(JSON.parse(JSON.stringify(zs.batch.items.map(item=>item.url))),['https://www.tiktok.com/@alice/video/111',
         'https://www.tiktok.com/@bob/photo/222','https://www.tiktok.com/@carol/video/555','https://www.tiktok.com/@_/video/999']);
-    await assert.rejects(zs.batch_load('nothing useful'),/No usable/);
+    await assert.rejects(zs.job_create({source:'links',text:'nothing useful'}),/No usable/);
 });
 
 test('batch processes every video and records outcomes',async()=>{
     const {zs,opened}=await batchHarness({222:{video:false}});
-    await zs.batch_load('https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222');
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222'});await zs.batch_run;
     assert.deepEqual(opened,['https://www.tiktok.com/@a/video/111','https://www.tiktok.com/@b/video/222']);
     const status=zs.batch_status();
     assert.deepEqual([status.state,status.done,status.failed,status.pending],['done',1,1,0]);
-    const report=zs.batch_report();
+    const report=zs.batch;
     assert.deepEqual(JSON.parse(JSON.stringify(report.items.map(item=>[item.videoId,item.state,item.comments,item.video]))),
         [['111','done',5,true],['222','failed',5,false]]);
     assert.match(report.items[1].message,/metadata was not captured/);
@@ -347,8 +340,7 @@ test('batch processes every video and records outcomes',async()=>{
 
 test('batch retries rate-limited videos, then pauses, and survives a restart',async()=>{
     const {zs,tables}=await batchHarness({111:{message:'TikTok stopped answering (rate limit or captcha).'}});
-    await zs.batch_load('https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222');
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222'});await zs.batch_run;
     const status=zs.batch_status();
     assert.equal(status.state,'paused');
     assert.match(status.message,/keeps refusing/);
@@ -364,8 +356,7 @@ test('batch retries rate-limited videos, then pauses, and survives a restart',as
 test('batch refuses to run while TikTok capture is off',async()=>{
     const {zs,opened}=await batchHarness({});
     await zs.setCaptureSettings({modules:{comments:false}});
-    await zs.batch_load('https://www.tiktok.com/@a/video/111');
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'https://www.tiktok.com/@a/video/111'});await zs.batch_run;
     assert.equal(opened.length,0);
     assert.match(zs.batch_status().message,/Turn on TikTok/);
 });
@@ -383,8 +374,7 @@ test('batch saves each video\'s comments and the report to Downloads',async()=>{
     const {zs,tables,texts}=await batchHarness({});
     tables.items.rows.push({id:50,item_id:'7',timestamp_collected:1765202400000,source_platform:'tiktok.com',download_status:'not_applicable',
         data:{_tt_type:'comment',cid:'7',aweme_id:'111',text:'hallo',create_time:1765202400,user:{unique_id:'x'}}});
-    await zs.batch_load('https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222');
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222'});await zs.batch_run;
     const folder=`tidaltales-comments/runs/${zs.batch.name}`;
     assert.match(zs.batch.name,/^run-\d{8}-\d{4}$/);
     // 222 has no comments, so it gets no per-video file; no candidates, so no candidates.jsonl.
@@ -394,7 +384,7 @@ test('batch saves each video\'s comments and the report to Downloads',async()=>{
     assert.equal(texts[`${folder}/comments.jsonl`],texts[`${folder}/comments/111.jsonl`]);
     assert.equal(JSON.parse(texts[`${folder}/report.json`]).items.length,2);
     const run=JSON.parse(texts[`${folder}/run.json`]);
-    assert.deepEqual([run.plugin_version,run.videos.done,Boolean(run.finished_at),run.settings.options.cookielessRequests],['9.9.9',2,true,true]);
+    assert.deepEqual([run.plugin_version,run.videos.done,Boolean(run.finished_at),run.settings.options.openVideoOnly],['9.9.9',2,true,true]);
     assert.equal(texts[`${folder}/sample.txt`],'https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222\n');
     // The same comments in Apify's format.
     const apify=JSON.parse(texts[`${folder}/comments_apify.json`]);
@@ -404,11 +394,10 @@ test('a run\'s per-video limits reach the loader and run.json',async()=>{
     const {zs,texts}=await batchHarness({});
     const starts=[];
     zs.batch_controller=async()=>async message=>{if(message.action==='start')starts.push(message.options);return {state:'done',message:''};};
-    await zs.batch_load('111','limited',{commentsPerVideo:'500',repliesPerComment:'0'});
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'111',name:'limited',limits:{commentsPerVideo:'500',repliesPerComment:'0'}});await zs.batch_run;
     assert.deepEqual(JSON.parse(JSON.stringify(starts)),[{max:500,includeReplies:false,maxReplies:0}]);
     assert.deepEqual(JSON.parse(texts['tidaltales-comments/runs/limited/run.json']).limits,{commentsPerVideo:500,repliesPerComment:0});
-    await zs.batch_load('111','all',{commentsPerVideo:'',repliesPerComment:''});
+    await zs.job_create({source:'links',text:'111',name:'all',limits:{commentsPerVideo:'',repliesPerComment:''}});
     assert.deepEqual(JSON.parse(JSON.stringify(zs.run_options())),{max:0,includeReplies:true,maxReplies:0});
 });
 test('a named run records its hashtags and writes the sampling frame',async()=>{
@@ -416,7 +405,7 @@ test('a named run records its hashtags and writes the sampling frame',async()=>{
     const candidate=(id,tag)=>({id:tables.items.rows.length+1,item_id:id,candidate_hashtag:tag,timestamp_collected:1,source_platform:'tiktok.com',
         download_status:'not_applicable',data:{_tt_type:'video',id,author:{uniqueId:'a'}}});
     tables.items.rows.push(candidate('111','afd'),candidate('111','cdu'),candidate('333','spd'));
-    const {name}=await zs.batch_load('111','AfD Dez/2026');
+    const {name}=await zs.job_create({source:'links',text:'111',name:'AfD Dez/2026'});
     assert.equal(name,'AfD-Dez-2026');
     assert.deepEqual(JSON.parse(JSON.stringify(zs.batch.hashtags)),['afd','cdu']);
     const frame=texts['tidaltales-comments/runs/AfD-Dez-2026/candidates.jsonl'].trim().split('\n').map(line=>JSON.parse(line).post_id);
@@ -424,23 +413,20 @@ test('a named run records its hashtags and writes the sampling frame',async()=>{
 });
 test('a failed automatic save is reported in the batch status',async()=>{
     const {zs}=await batchHarness({},{saveTextStatus:'interrupted'});
-    await zs.batch_load('https://www.tiktok.com/@a/video/111');
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'https://www.tiktok.com/@a/video/111'});await zs.batch_run;
     assert.match(zs.batch_status().message,/Could not save [\w./]+ to Downloads/);
 });
-test('with direct requests on, a batch video is loaded in the background without a tab',async()=>{
+test('a job\'s video is loaded in the background without a tab',async()=>{
     const {zs,tables,context,injected}=harness();await zs.ready;await zs.batch_ready;
     vm.runInContext(fs.readFileSync('modules/tiktok.js','utf8'),context);
     zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];
-    zs.batch_open=async()=>{throw new Error('no tab expected');};
     context.AbortSignal={timeout:()=>null};
     const comment=(cid,total=0)=>({cid,aweme_id:'111',text:'t'+cid,reply_comment_total:total});
     const pages={'/@a/video/111':videoPage({id:'111',author:{uniqueId:'a'},stats:{commentCount:3}}),
         '/api/comment/list/':{status_code:0,comments:[comment('1',1),comment('2')],has_more:0,cursor:2,total:3},
         '/api/comment/list/reply/':{status_code:0,comments:[{...comment('3'),reply_id:'1'}],has_more:0,cursor:1}};
     context.fetch=async url=>{const body=pages[new URL(url).pathname];return {ok:true,status:200,text:async()=>typeof body==='string'?body:JSON.stringify(body)};};
-    await zs.batch_load('https://www.tiktok.com/@a/video/111');
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'https://www.tiktok.com/@a/video/111'});await zs.batch_run;
     const item=zs.batch.items[0];
     assert.deepEqual([item.state,item.mode,item.comments,item.replies,item.video],['done','api',2,1,true]);
     assert.deepEqual(tables.items.rows.filter(r=>r.data._tt_type==='comment').map(r=>r.item_id).sort(),['1','2','3']);
@@ -451,8 +437,7 @@ test('a refused batch request in the background is retried, not scrolled',async(
     zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];zs.BATCH_RATE_LIMIT_WAIT_MS=0;
     context.AbortSignal={timeout:()=>null};
     context.fetch=async()=>({ok:true,status:200,text:async()=>''});
-    await zs.batch_load('https://www.tiktok.com/@a/video/111');
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'https://www.tiktok.com/@a/video/111'});await zs.batch_run;
     assert.deepEqual([zs.batch.items[0].state,zs.batch.items[0].attempts,zs.batch.state],['failed',3,'paused']);
 });
 test('private videos and their comments are not stored; the batch skips them',async()=>{
@@ -464,8 +449,7 @@ test('private videos and their comments are not stored; the batch skips them',as
     const pages={'/@_/video/999':videoPage({id:'999',author:{uniqueId:'p',privateAccount:true}}),
         '/api/comment/list/':{status_code:0,comments:[{cid:'1',aweme_id:'999',text:'x'}],has_more:0,cursor:1,total:1}};
     context.fetch=async url=>{const path=new URL(url).pathname;requested.push(path);const body=pages[path];return {ok:true,status:200,text:async()=>typeof body==='string'?body:JSON.stringify(body)};};
-    await zs.batch_load('999');
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'999'});await zs.batch_run;
     assert.deepEqual([zs.batch.items[0].state,zs.batch_status().skipped],['skipped',1]);
     assert.deepEqual(requested,['/@_/video/999']);
     // Passive capture: a comment arriving after its private video is dropped too.
@@ -485,9 +469,7 @@ test('a captcha in a loader tab shows "!" on the toolbar until solved or closed'
 
 test('the toolbar badge shows batch progress, red when paused',async()=>{
     const {zs,badge}=await batchHarness({222:{message:'TikTok stopped answering (rate limit or captcha).'}});
-    await zs.batch_load('https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222');
-    assert.equal(badge.text,'');
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'https://www.tiktok.com/@a/video/111\nhttps://www.tiktok.com/@b/video/222'});await zs.batch_run;
     // 222 is refused three times, counts as failed, and the batch pauses.
     assert.deepEqual([badge.text,badge.color],['2/2','#c62828']);
     zs.batch.items[1].state='done';zs.batch.state='done';await zs.batch_save();
@@ -504,8 +486,7 @@ test('deleted videos are skipped with their cause; other TikTok codes are report
         const body=pathname==='/@_/video/111'?detail('111',10204,"item doesn't exist"):pathname==='/@_/video/222'?detail('222',10216,'blocked'):
             JSON.stringify({status_code:0,comments:[],has_more:0,cursor:0,total:0});
         return {ok:true,status:200,text:async()=>body};};
-    await zs.batch_load('111\n222');
-    await zs.batch_start();await zs.batch_run;
+    await zs.job_create({source:'links',text:'111\n222'});await zs.batch_run;
     const [deleted,blocked]=zs.batch.items;
     assert.deepEqual([deleted.state,deleted.reason],['skipped','deleted']);
     assert.match(deleted.message,/does not exist/);
@@ -539,8 +520,7 @@ test('a batch video runs as long as it progresses and stops when it stalls',asyn
             if(message.action==='stop') return {state:'stopped'};
             polls++;return {state:'running',requests:Math.min(polls,20),comments:0,replies:0,message:'Loading…'};
         };
-        await zs.batch_load('https://www.tiktok.com/@a/video/111');
-        await zs.batch_start();await zs.batch_run;
+        await zs.job_create({source:'links',text:'https://www.tiktok.com/@a/video/111'});await zs.batch_run;
         const item=zs.batch.items[0];
         assert.ok(polls>20&&polls<30,`polls ${polls}`);
         assert.match(item.message,/No progress for 0\.0833/);
@@ -560,7 +540,9 @@ test('dashboard lists a hashtag\'s videos and counts each video\'s comments',asy
     const cards=JSON.parse(JSON.stringify(await zs.dashboard_videos({tag:'afd'})));
     assert.deepEqual(cards.map(card=>[card.id,card.author,card.comments,card.cover,card.url]),[
         ['1','a',10,'https://p16.example/c.jpg','https://www.tiktok.com/@a/video/1'],['2','a',10,'','https://www.tiktok.com/@a/video/2']]);
-    await zs.batch_load('1\n9');
+    // The job's first video never finishes here, so the second stays queued.
+    zs.batch_controller=()=>()=>new Promise(()=>{});
+    await zs.job_create({source:'links',text:'1\n9'});
     assert.deepEqual(JSON.parse(JSON.stringify(await zs.dashboard_videos({job:zs.batch.id}))).map(card=>[card.id,card.url]),
         [['1','https://www.tiktok.com/@a/video/1'],['9','https://www.tiktok.com/@_/video/9']]);
     const progress=JSON.parse(JSON.stringify(await zs.dashboard_progress(['1','2','9'],zs.batch.id)));
@@ -630,7 +612,7 @@ test('a video\'s progress (finished threads, list position) is remembered and cl
 test('a comment has one row: a later visit updates it, and old duplicates are removed',async()=>{
     const {zs,tables,context}=harness({tabUrl:'https://www.tiktok.com/@a/video/700'});await zs.ready;
     let likes=1;
-    zs.register_module('TikTok','tiktok.com',()=>[{id:'c1',cid:'c1',_tt_type:'comment',aweme_id:'700',digg_count:likes}]);
+    zs.parse_tiktok=()=>[{id:'c1',cid:'c1',_tt_type:'comment',aweme_id:'700',digg_count:likes}];
     const parse=()=>zs.parse_request('{}','','https://www.tiktok.com/api/comment/list/',2);
     await parse();await zs.nav_handler(2);likes=5;await parse();await zs.nav_handler(2);await parse();
     assert.deepEqual(tables.items.rows.map(row=>[row.item_id,row.data.digg_count]),[['c1',5]]);

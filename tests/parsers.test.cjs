@@ -5,23 +5,17 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 function load(name) {
-    let registration;
     const context = {
         URL,
-        zeeschuimer: {
-            register_module(label, platform, callback) {
-                registration = { label, platform, callback };
-            }
-        }
+        zeeschuimer: {}
     };
     const filename = path.join(__dirname, '..', 'modules', `${name}.js`);
     vm.runInNewContext(fs.readFileSync(filename, 'utf8'), context, { filename });
-    return registration;
+    return { callback: context.zeeschuimer.parse_tiktok };
 }
 
 test('TikTok extracts API, SIGI and universal payloads and filters live video', () => {
     const module = load('tiktok');
-    assert.equal(module.platform, 'tiktok.com');
     const api = module.callback(JSON.stringify({ itemList: [{ id: '1', desc: 'x' }, { id: 'live', liveRoomInfo: {} }] }),
         'https://www.tiktok.com/@a', 'https://www.tiktok.com/api/post/item_list/');
     assert.deepEqual(Array.from(api, x => [x.id, x._tt_type]), [['1', 'video']]);

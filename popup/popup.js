@@ -336,80 +336,13 @@ async function toggleLoader() {
     renderLoader();
 }
 
-let batchStatus = null;
-let batchBusy = false;
-
 function background() {
     return browser.extension.getBackgroundPage().zeeschuimer;
 }
 
-function renderBatch() {
-    const summary = batchSummary(batchStatus);
-    for (const [id, text] of [['batch-status', summary && summary.progress], ['batch-detail', summary && summary.detail]]) {
-        const line = document.getElementById(id);
-        line.textContent = text || '';
-        line.hidden = !text;
-    }
-    setProgress('batch-progress', summary ? summary.fraction : null);
-    const running = Boolean(batchStatus && batchStatus.state === 'running');
-    const toggle = document.getElementById('batch-toggle');
-    toggle.textContent = running ? 'Pause batch' : batchStatus && batchStatus.state === 'paused' ? 'Resume batch' : 'Start batch';
-    toggle.disabled = batchBusy || !batchStatus || (!running && !batchStatus.pending);
-    document.getElementById('batch-load').disabled = batchBusy || running;
-    document.getElementById('batch-folder').disabled = !batchStatus;
-}
-
-let batchShown = false;
-
-async function refreshBatch() {
-    try { batchStatus = background().batch_status(); }
-    catch (error) { console.error('Could not read the batch status', error); }
-    // The batch section starts collapsed; open it once while a batch is
-    // under way (the toolbar badge shows its progress otherwise).
-    if (batchStatus && ['running', 'paused'].includes(batchStatus.state) && !batchShown) {
-        batchShown = true;
-        document.getElementById('batch-section').open = true;
-    }
-    renderBatch();
-}
-
-async function batchAction(action) {
-    if (batchBusy) return;
-    batchBusy = true;
-    renderBatch();
-    try {
-        setMessage(await action() || '');
-    } catch (error) {
-        setMessage(error.message || String(error), true);
-    } finally {
-        batchBusy = false;
-        await refreshBatch();
-    }
-}
-
-function loadBatch() {
-    return batchAction(async () => {
-        const {queued, unknown, name} = await background().batch_load(document.getElementById('batch-input').value,
-            document.getElementById('batch-name').value);
-        return `Run "${name}": ${queued} video${queued === 1 ? '' : 's'} queued; its files go to Downloads / tidaltales-comments / runs / ${name}.` +
-            (unknown.length ? ` ${unknown.length} line${unknown.length === 1 ? '' : 's'} skipped (not a TikTok video URL or ID).` : '');
-    });
-}
-
-function toggleBatch() {
-    return batchAction(async () => {
-        if (batchStatus && batchStatus.state === 'running') await background().batch_pause();
-        else await background().batch_start();
-    });
-}
-
-function openRunFolder() {
-    return batchAction(async () => { await background().run_show_folder(); });
-}
-
 let statsUpdate = null;
 function refreshStats() {
-    if (!statsUpdate) statsUpdate = Promise.all([updateStats(), refreshLoader(), refreshBatch()]).finally(() => { statsUpdate = null; });
+    if (!statsUpdate) statsUpdate = Promise.all([updateStats(), refreshLoader()]).finally(() => { statsUpdate = null; });
     return statsUpdate;
 }
 
@@ -426,9 +359,6 @@ document.addEventListener('DOMContentLoaded', async () => {
     document.getElementById('export-comments-jsonl').addEventListener('click', exportSeminarComments);
     document.getElementById('export-candidates').addEventListener('click', exportCandidates);
     document.getElementById('loader-toggle').addEventListener('click', toggleLoader);
-    document.getElementById('batch-load').addEventListener('click', loadBatch);
-    document.getElementById('batch-toggle').addEventListener('click', toggleBatch);
-    document.getElementById('batch-folder').addEventListener('click', openRunFolder);
     document.getElementById('open-dashboard').addEventListener('click', async () => {
         await browser.tabs.create({url: browser.runtime.getURL('dashboard/dashboard.html')});
         window.close();

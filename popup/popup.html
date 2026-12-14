@@ -42,20 +42,6 @@
 
         <!-- Everything else, one line each until opened. -->
         <nav class="menu" aria-label="More">
-            <details class="batch" id="batch-section">
-                <summary>Collection run</summary>
-                <input id="batch-name" type="text" spellcheck="false" placeholder="Run name, e.g. afd-dez-2026" aria-label="Run name, also its folder name in Downloads">
-                <p class="hint">TikTok video URLs or IDs, one per line.</p>
-                <textarea id="batch-input" rows="3" spellcheck="false" placeholder="https://www.tiktok.com/@user/video/…" aria-label="TikTok video URLs or IDs, one per line"></textarea>
-                <div class="batch-buttons">
-                    <button id="batch-load" class="quiet-button">Load list</button>
-                    <button id="batch-toggle" class="quiet-button" disabled>Start batch</button>
-                </div>
-                <p id="batch-status" class="loader-line" aria-live="polite" hidden></p>
-                <progress id="batch-progress" max="1" aria-label="Videos processed" hidden></progress>
-                <p id="batch-detail" class="loader-line muted" hidden></p>
-                <button id="batch-folder" class="quiet-button wide-button" disabled>Open run folder</button>
-            </details>
             <details class="settings">
                 <summary>Settings</summary>
                 <div class="module-row">
@@ -73,10 +59,6 @@
                 <div class="module-row">
                     <label for="option-autoLoadComments">Auto-load comments</label>
                     <input id="option-autoLoadComments" class="switch" type="checkbox" role="switch" data-option="autoLoadComments" aria-label="Load all comments automatically when a TikTok video opens" disabled>
-                </div>
-                <div class="module-row">
-                    <label for="option-cookielessRequests">Direct requests <span class="muted inline-note">off = scroll</span></label>
-                    <input id="option-cookielessRequests" class="switch" type="checkbox" role="switch" data-option="cookielessRequests" aria-label="Load comments with direct requests without cookies instead of scrolling" disabled>
                 </div>
                 <div class="module-row loader-options">
                     <label><span id="loader-max-label">Max comments</span> <input id="loader-max" type="number" min="0" step="1" placeholder="All"></label>

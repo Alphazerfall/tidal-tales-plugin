@@ -1,40 +1,23 @@
-/* Loads data for the open TikTok page so the extension can capture it:
- * - on a video page, the video's metadata and all of its comments;
- * - on a hashtag page (/tag/<name>), every video TikTok lists for the hashtag
- *   (stored as sampling candidates by the extension), always by scrolling:
- *   TikTok's hashtag endpoints answer unsigned requests with an empty body.
- *
- * Two modes:
- * - API (fast, "Direct requests"): request the video's public page (for its
- *   details), then TikTok's comment and reply endpoints page by page. The extension's background sends them
+/* Loads data for a TikTok page so the extension can capture it:
+ * - for a video, its metadata and all of its comments, by direct requests:
+ *   the video's public page (for its details), then TikTok's comment and
+ *   reply endpoints page by page. The extension's background sends them
  *   without cookies, stores what each page contains and reports how many
- *   items it stored (see direct_get in zs-background.js).
- * - Scroll (fallback, or with Direct requests off): scroll the comment list
- *   and expand reply threads so the page issues its own signed requests,
- *   which the extension's response listener captures.
- *
- * Injected on demand (popup button, or automatically when a video opens) via
- * tabs.executeScript. The background also loads it, to run batch videos
- * without a tab (see batch_env in batch.js). Re-injection is harmless: the loader installs once per
- * page and keeps its status.
+ *   items it stored (see direct_get in zs-background.js). This loader runs
+ *   in the background (see video_env in batch.js), never in a tab.
+ * - on a hashtag page (/tag/<name>), every video TikTok lists for the
+ *   hashtag (stored as sampling candidates by the extension), by scrolling
+ *   the page so it sends its own signed requests: TikTok's hashtag
+ *   endpoints answer unsigned requests with an empty body. Injected into the
+ *   tab via tabs.executeScript; re-injection is harmless, the loader
+ *   installs once per page and keeps its status.
  */
 (function (root) {
     'use strict';
 
-    // TikTok markup changes often. Keep every selector and UI-text pattern here.
-    // data-e2e attributes are TikTok's test hooks and are the most stable choice;
-    // the reply-button container is matched by its generated class-name stem.
-    const SELECTORS = {
-        hashtagVideo: '[data-e2e="challenge-item"]',
-        topComment: '[data-e2e="comment-level-1"]',
-        commentCount: '[data-e2e="comment-count"], [data-e2e="browse-comment-count"]',
-        reply: '[data-e2e="comment-level-2"]',
-        openComments: '[data-e2e="comment-icon"]',
-        replyButtonArea: '[class*="ViewRepliesContainer"], [class*="ReplyActionContainer"], [class*="ViewMoreReplies"]'
-    };
-    // English and German UI labels for "View N replies" / "View more" and "Hide".
-    const EXPAND_TEXT = /\b(view|show|load)\b|antwort|weitere|mehr/i;
-    const HIDE_TEXT = /\bhide\b|ausblenden|verbergen/i;
+    // A video tile on a hashtag page. data-e2e attributes are TikTok's test
+    // hooks and the most stable choice; TikTok's markup changes often.
+    const HASHTAG_VIDEO = '[data-e2e="challenge-item"]';
 
     // The video's public page (/@user/video/<id>; "_" works as the user).
     const VIDEO_PAGE = /^\/@[^/]+\/(?:video|photo)\/\d+/;
@@ -65,7 +48,7 @@
         deleted: 'Skipped: TikTok says this video does not exist (deleted, or a wrong ID).'
     };
 
-    // Scroll rounds without new comments before the list counts as finished. A
+    // Scroll rounds without new videos before the list counts as finished. A
     // captcha or rate limit also looks like a stall, so the message says so.
     // Rounds alternate between the end and a step back (NUDGE_PX), so this
     // gives TikTok five chances to load more, about 15-20 s.
@@ -321,18 +304,9 @@
                 'TikTok did not return the rest; these are probably deleted, hidden or filtered comments.');
         }
 
-        // What scrolling loads and counts, per job. The first key is the one
-        // the limit applies to.
-        const SCROLL_JOBS = {
-            comments: {keys: ['comments', 'replies'], noun: 'comments', limit: 'Reached the comment limit.',
-                prepare: () => { if (env.counts().comments === 0) env.openComments(); },
-                step: options => { if (options.includeReplies) env.expandReplies(); env.scroll(); }},
-            hashtag: {keys: ['videos'], noun: 'videos', limit: 'Reached the video limit.', prepare: () => {}, step: () => env.scrollPage()}
-        };
-
-        async function runScroll(job, options, startPath) {
+        // A hashtag page: scroll until no more videos appear.
+        async function runScroll(options, startPath) {
             let stalls = 0;
-            job.prepare();
             while (!stopRequested) {
                 if (env.path() !== startPath) return finish('stopped', 'The page changed, so loading stopped.');
                 // A captcha hides the list; waiting for it is not a stall.
@@ -342,18 +316,14 @@
                     continue;
                 }
                 setCaptcha(false);
-                const before = env.counts();
-                if (before[job.keys[0]] >= options.max) return finish('done', job.limit);
-                job.step(options);
+                const before = env.countVideos();
+                if (before >= options.max) return finish('done', 'Reached the video limit.');
+                env.scrollPage();
                 await env.sleep(env.delay());
-                const after = env.counts();
-                update(Object.fromEntries(job.keys.map(key => [key, after[key]])));
-                // Only growth resets the stall counter: a button that does
-                // nothing when clicked must not keep the loop alive forever.
-                stalls = job.keys.some(key => after[key] > before[key]) ? 0 : stalls + 1;
-                if (stalls >= STALL_ROUNDS) {
-                    return finish('done', `No more ${job.noun} appeared. If TikTok shows a captcha, solve it and start again.`);
-                }
+                const after = env.countVideos();
+                update({videos: after});
+                stalls = after > before ? 0 : stalls + 1;
+                if (stalls >= STALL_ROUNDS) return finish('done', 'No more videos appeared. If TikTok shows a captcha, solve it and start again.');
             }
             finish('stopped', 'Stopped.');
         }
@@ -362,61 +332,47 @@
             const options = {
                 max: Number(rawOptions.max) > 0 ? Number(rawOptions.max) : Infinity,
                 includeReplies: rawOptions.includeReplies !== false,
-                // Replies per thread (Apify's maxRepliesPerComment); API mode only.
-                maxReplies: Number(rawOptions.maxReplies) > 0 ? Number(rawOptions.maxReplies) : Infinity,
-                // The extension always sends its "Direct requests" setting
-                // (off by default); without it the loader tries direct first.
-                direct: rawOptions.direct !== false
+                // Replies per thread (Apify's maxRepliesPerComment).
+                maxReplies: Number(rawOptions.maxReplies) > 0 ? Number(rawOptions.maxReplies) : Infinity
             };
-            const tag = env.hashtag();
+            if (env.hashtag()) {
+                update({mode: 'scroll', message: 'Scrolling the hashtag page…'});
+                return runScroll(options, startPath);
+            }
             const videoId = env.videoId();
-            if (tag || !options.direct) {
-                // Scrolling only: the page sends its own requests, which the
-                // extension captures. The target comes from the page.
-                if (videoId) update({total: env.pageCommentCount(videoId)});
-                update({mode: 'scroll', message: tag ? 'Scrolling the hashtag page…' : 'Scrolling the comments…'});
-                return runScroll(tag ? SCROLL_JOBS.hashtag : SCROLL_JOBS.comments, options, startPath);
-            }
-            if (videoId) {
-                // The video's own metadata, so it is captured even when the page
-                // got it from an earlier (filtered) feed or profile response. Its
-                // comment count is the collection target. It comes from the
-                // video's public page (requested with cookies, see VIDEO_PAGE in
-                // zs-background.js): TikTok's detail API (/api/item/detail/)
-                // answers cookieless requests with an empty body. A refusal here
-                // only matters for the comments below.
-                update({requests: status.requests + 1, message: 'Loading the video details…'});
-                try {
-                    const page = await env.fetchPage(env.path().match(VIDEO_PAGE)[0], {});
-                    if (page && page.text) countSaved(page);
-                    const detail = videoDetail(page.text.match(REHYDRATION)[1]);
-                    const code = Number(detail.statusCode) || 0;
-                    if (code === 10204) return skip('deleted');
-                    // Other codes (region blocks, for example) are not mapped
-                    // yet; TikTok's own words go into the status.
-                    if (code) update({lastError: `TikTok's video page: status ${code}${detail.statusMsg ? ` (${detail.statusMsg})` : ''}.`});
-                    const item = detail.itemInfo && detail.itemInfo.itemStruct;
-                    if (item && String(item.id) === videoId) {
-                        if (restricted(item)) return skip('private');
-                        update({total: commentCount(item)});
-                    }
-                } catch (_) { /* optional */ }
-                // What earlier runs stored counts as loaded; see `missing` in runApi.
-                if (env.known) seed(await env.known(videoId).catch(() => null));
-                if (!status.total) update({total: env.pageCommentCount(videoId)});
-            }
+            if (!videoId) return finish('done', 'Open a TikTok video or hashtag page.');
+            // The video's own metadata, so it is captured even when the page
+            // got it from an earlier (filtered) feed or profile response. Its
+            // comment count is the collection target. It comes from the
+            // video's public page (requested with cookies, see VIDEO_PAGE in
+            // zs-background.js): TikTok's detail API (/api/item/detail/)
+            // answers cookieless requests with an empty body. A refusal here
+            // only matters for the comments below.
+            update({requests: status.requests + 1, message: 'Loading the video details…'});
+            try {
+                const page = await env.fetchPage(env.path().match(VIDEO_PAGE)[0], {});
+                if (page && page.text) countSaved(page);
+                const detail = videoDetail(page.text.match(REHYDRATION)[1]);
+                const code = Number(detail.statusCode) || 0;
+                if (code === 10204) return skip('deleted');
+                // Other codes (region blocks, for example) are not mapped
+                // yet; TikTok's own words go into the status.
+                if (code) update({lastError: `TikTok's video page: status ${code}${detail.statusMsg ? ` (${detail.statusMsg})` : ''}.`});
+                const item = detail.itemInfo && detail.itemInfo.itemStruct;
+                if (item && String(item.id) === videoId) {
+                    if (restricted(item)) return skip('private');
+                    update({total: commentCount(item)});
+                }
+            } catch (_) { /* optional */ }
+            // What earlier runs stored counts as loaded; see `missing` in runApi.
+            if (env.known) seed(await env.known(videoId).catch(() => null));
             if (resumeAt) update({message: `Continuing at position ${resumeAt} of the comment list…`});
-            const first = videoId ? await request(COMMENT_LIST, {aweme_id: videoId, cursor: resumeAt, count: PAGE_SIZE}) : null;
-            if (first) {
-                const total = Number(first.total);
-                if (!status.total && Number.isFinite(total) && total > 0) update({total});
-                update({mode: 'api', message: resumeAt ? `Loading comments directly from TikTok, from position ${resumeAt}…` : 'Loading comments directly from TikTok…'});
-                return runApi(videoId, first, options, startPath);
-            }
-            // A batch run in the background has no page to scroll.
-            if (!env.scroll) return finish('done', REFUSED);
-            update({mode: 'scroll', message: 'Direct loading was refused; scrolling the comments instead…'});
-            return runScroll(SCROLL_JOBS.comments, options, startPath);
+            const first = await request(COMMENT_LIST, {aweme_id: videoId, cursor: resumeAt, count: PAGE_SIZE});
+            if (!first) return finish('done', REFUSED);
+            const total = Number(first.total);
+            if (!status.total && Number.isFinite(total) && total > 0) update({total});
+            update({mode: 'api', message: resumeAt ? `Loading comments directly from TikTok, from position ${resumeAt}…` : 'Loading comments directly from TikTok…'});
+            return runApi(videoId, first, options, startPath);
         }
 
         function begin(message) {
@@ -481,14 +437,9 @@
         return Boolean(item) && [item.privateItem, item.secret, item.forFriend, author.privateAccount, author.secret].includes(true);
     }
 
-    // The video described by a page's rehydration JSON, if it is `videoId`
-    // (TikTok switches videos without reloading the page).
+    // The video described by a page's rehydration JSON.
     function videoDetail(json) {
         return JSON.parse(json).__DEFAULT_SCOPE__['webapp.video-detail'];
-    }
-    function rehydratedItem(json, videoId) {
-        const item = videoDetail(json).itemInfo.itemStruct;
-        return String(item.id) === videoId ? item : null;
     }
 
     // A positive TikTok counter from statsV2 or stats, or null.
@@ -499,36 +450,13 @@
     }
     const commentCount = item => statCount(item, 'commentCount');
 
-    // Reads "1308", "1,308", "14.1K", "1,2 Tsd." or "2 Mio." as a number.
-    function parseCount(text) {
-        // A unit only counts when no other letter follows ("1308 Kommentare").
-        const match = String(text || '').replace(/\s+/g, ' ').match(/(\d+(?:[.,]\d+)*)\s*(k|tsd|mio|m)?\.?(?![a-zäöüß])/i);
-        if (!match) return null;
-        const unit = (match[2] || '').toLowerCase();
-        let number = match[1];
-        if (unit) number = number.replace(',', '.');
-        else number = number.replace(/[.,]/g, '');
-        const value = Number(number) * (unit.startsWith('k') || unit.startsWith('t') ? 1000 : unit.startsWith('m') ? 1e6 : 1);
-        return Number.isFinite(value) && value > 0 ? Math.round(value) : null;
-    }
-
+    // A hashtag page in a tab.
     function domEnv(document, window) {
-        const all = selector => Array.from(document.querySelectorAll(selector));
-
-        function scrollableAncestor(element) {
-            for (let node = element && element.parentElement; node; node = node.parentElement) {
-                const overflow = window.getComputedStyle(node).overflowY;
-                if ((overflow === 'auto' || overflow === 'scroll') && node.scrollHeight > node.clientHeight + 10) return node;
-            }
-            return null;
-        }
-
-        // TikTok loads more when the end of a list comes into view. If the
+        // TikTok loads more when the end of the list comes into view. If the
         // list is already at its end (a load was slow or failed), scrolling
         // there again changes nothing, so step back up this round; the next
         // round brings the end into view again.
         function toEnd(target) {
-            if (!target) return;
             const atEnd = target.scrollTop + target.clientHeight >= target.scrollHeight - 5;
             target.scrollTop = atEnd ? Math.max(0, target.scrollHeight - target.clientHeight - NUDGE_PX) : target.scrollHeight;
         }
@@ -539,72 +467,26 @@
             // TikTok's captcha is a modal whose ids and classes contain
             // "captcha" (e.g. captcha-verify-container); matched loosely, and
             // only when it is actually shown at a usable size.
-            captcha: () => all('[id*="captcha" i], [class*="captcha" i]').some(node => {
+            captcha: () => Array.from(document.querySelectorAll('[id*="captcha" i], [class*="captcha" i]')).some(node => {
                 const box = node.getBoundingClientRect();
                 return box.width > 100 && box.height > 100;
             }),
             reportCaptcha: on => browser.runtime.sendMessage({type: 'tidal-captcha', on}).catch(() => {}),
-            videoId: () => (window.location.pathname.match(/^\/@[^/]+\/(?:video|photo)\/(\d+)/) || [])[1] || null,
+            // Video pages load in the background, not here.
+            videoId: () => null,
             hashtag() {
                 const match = window.location.pathname.match(/^\/tag\/([^/]+)/);
                 try { return match ? decodeURIComponent(match[1]).toLowerCase() : null; } catch (_) { return null; }
             },
-            // From the page: its rehydration data (only if it describes this
-            // video), else the count shown next to the comment icon, which may
-            // be rounded ("14.1K"). A video page also holds the feed's other
-            // videos, so only a count on screen belongs to the open one.
-            pageCommentCount(videoId) {
-                try {
-                    const script = document.getElementById('__UNIVERSAL_DATA_FOR_REHYDRATION__');
-                    const count = commentCount(rehydratedItem(script.textContent, videoId));
-                    if (count) return count;
-                } catch (_) { /* fall back to the visible count */ }
-                const shown = all(SELECTORS.commentCount).find(element => {
-                    const box = element.getBoundingClientRect();
-                    return box.width > 0 && box.bottom > 0 && box.top < window.innerHeight;
-                });
-                return shown ? parseCount(shown.textContent) : null;
-            },
-            // Sent by the extension's background, without cookies: TikTok
-            // answers unsigned requests without a session but refuses unsigned
-            // ones that carry the browser's TikTok cookies.
-            fetchPage: (path, params) => browser.runtime.sendMessage({type: 'tidal-direct-get', path, params}),
-            known: videoId => browser.runtime.sendMessage({type: 'tidal-known-comments', videoId}),
-            saveProgress: (videoId, threads, cursor) => browser.runtime.sendMessage({type: 'tidal-video-progress', videoId, threads, cursor}),
-            counts: () => ({comments: all(SELECTORS.topComment).length, replies: all(SELECTORS.reply).length,
-                videos: all(SELECTORS.hashtagVideo).length}),
-            openComments() {
-                const button = document.querySelector(SELECTORS.openComments);
-                if (button) button.click();
-            },
-            expandReplies() {
-                // Click innermost labels only; the click bubbles to the handler.
-                for (const area of all(SELECTORS.replyButtonArea)) {
-                    for (const element of [area, ...area.querySelectorAll('*')]) {
-                        if (element.children.length) continue;
-                        const text = (element.textContent || '').trim();
-                        if (text && text.length < 60 && EXPAND_TEXT.test(text) && !HIDE_TEXT.test(text)) element.click();
-                    }
-                }
-            },
-            // Scroll the comment panel to its very end, where TikTok's
-            // infinite-scroll trigger sits. Only one scroll per round: a second
-            // one (e.g. scrollIntoView on the last top-level comment) would jump
-            // back above its expanded replies before TikTok notices the end.
-            scroll() {
-                const comments = all(SELECTORS.topComment);
-                toEnd(scrollableAncestor(comments[comments.length - 1]) || document.scrollingElement);
-            },
+            countVideos: () => document.querySelectorAll(HASHTAG_VIDEO).length,
             scrollPage: () => toEnd(document.scrollingElement),
-            // Jittered pauses: short between API pages, human-paced for scrolling.
-            apiDelay: () => 300 + Math.random() * 400,
+            // A human-paced, jittered pause between scrolls.
             delay: () => 1200 + Math.random() * 1000,
             sleep: ms => new Promise(resolve => setTimeout(resolve, ms))
         };
     }
 
     root.tidalCommentLoaderFactory = createLoader;
-    root.tidalParseCount = parseCount;
     root.tidalRestricted = restricted;
     root.tidalReplyParallel = REPLY_PARALLEL;
     if (typeof document !== 'undefined' && !root.tidalCommentLoader) {

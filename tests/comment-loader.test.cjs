@@ -12,22 +12,18 @@ function factory() {
     return context.tidalCommentLoaderFactory;
 }
 
-// A fake page that grows by `perScroll` comments until `total` is reached.
-function fakeEnv({total = 50, perScroll = 20, replies = 0} = {}) {
-    const env = {comments: 0, replies: 0, expanded: 0, opened: 0, page: '/@a/video/1', rounds: 0,
+// A fake hashtag page that grows by `perScroll` videos until `total` is reached.
+function fakeEnv({total = 50, perScroll = 20} = {}) {
+    const env = {videos: 0, page: '/tag/afd', rounds: 0,
         path: () => env.page,
         videoId: () => null,
-        hashtag: () => null,
-        pageCommentCount: () => null,
-        scrollPage: () => { env.rounds++; env.videos = Math.min(total, (env.videos || 0) + perScroll); },
+        hashtag: () => 'afd',
+        scrollPage: () => { env.rounds++; env.videos = Math.min(total, env.videos + perScroll); },
+        countVideos: () => env.videos,
         fetchPage: async () => null,
         clock: 0,
         now: () => (env.clock += 1000),
         apiDelay: () => 0,
-        counts: () => ({comments: env.comments, replies: env.replies, videos: env.videos || 0}),
-        openComments: () => { env.opened++; },
-        expandReplies: () => { env.expanded++; env.replies = Math.min(replies, env.replies + 5); },
-        scroll: () => { env.rounds++; env.comments = Math.min(total, env.comments + perScroll); },
         delay: () => 0,
         // Yield a macrotask, as a real timer does, so status checks can interleave.
         sleep: () => new Promise(resolve => setImmediate(resolve))
@@ -48,6 +44,8 @@ function apiEnv({total = 120, replies = 0, failAfter = Infinity, pageSize = 50, 
     const env = fakeEnv();
     const count = announced !== undefined ? announced : total + Math.ceil(total / 3) * replies;
     env.videoId = () => '700';
+    env.hashtag = () => null;
+    env.page = '/@a/video/1';
     env.requests = [];
     let walks = 0;
     // The background reports how many items it stored from each page.
@@ -83,27 +81,6 @@ async function settle(loader) {
     throw new Error('loader did not finish');
 }
 
-test('loads until the list stops growing and reports counts', async () => {
-    const env = fakeEnv({total: 50, replies: 12});
-    const loader = factory()(env);
-    assert.equal(loader.command({action: 'start'}).state, 'running');
-    const status = await settle(loader);
-    assert.deepEqual([status.state, status.comments, status.replies], ['done', 50, 12]);
-    assert.equal(env.opened, 1);
-    assert.match(status.message, /captcha/);
-});
-
-test('respects the comment limit and skips replies when asked', async () => {
-    const env = fakeEnv({total: 500});
-    const loader = factory()(env);
-    loader.command({action: 'start', options: {max: 45, includeReplies: false}});
-    const status = await settle(loader);
-    assert.equal(status.state, 'done');
-    assert.equal(status.message, 'Reached the comment limit.');
-    assert.equal(env.comments, 60);
-    assert.equal(env.expanded, 0);
-});
-
 test('stops on request and when the page changes', async () => {
     const env = fakeEnv({total: 1e9});
     const loader = factory()(env);
@@ -116,16 +93,17 @@ test('stops on request and when the page changes', async () => {
     const moved = fakeEnv({total: 1e9});
     const second = factory()(moved);
     second.command({action: 'start'});
-    moved.page = '/@a/video/2';
+    moved.page = '/tag/other';
     assert.match((await settle(second)).message, /page changed/);
 });
 
-test('clicking reply buttons without growth still counts as a stall', async () => {
+test('a hashtag list that stops growing ends after ten scrolls', async () => {
     const env = fakeEnv({total: 0});
     const loader = factory()(env);
     loader.command({action: 'start'});
-    assert.equal((await settle(loader)).state, 'done');
-    assert.equal(env.rounds, 10);
+    const status = await settle(loader);
+    assert.deepEqual([status.state, env.rounds], ['done', 10]);
+    assert.match(status.message, /No more videos/);
 });
 
 test('API mode pages through comments and replies until has_more ends', async () => {
@@ -183,16 +161,14 @@ test('API mode respects the limit, skips replies, and stops on request', async (
     assert.equal((await settle(second)).state, 'stopped');
 });
 
-test('API refusal at start falls back to scrolling; refusal mid-run stops with a hint', async () => {
+test('API refusal at start or mid-run stops with a hint', async () => {
     const refused = apiEnv({failAfter: 0});
-    Object.assign(refused, {comments: 0});
     const loader = factory()(refused);
     loader.command({action: 'start'});
     const fallback = await settle(loader);
-    assert.equal(fallback.mode, 'scroll');
+    assert.match(fallback.message, /stopped answering/);
     // The first request and its six retries (2 s up to 5 min apart live).
     assert.equal(refused.requests.length, 7);
-    assert.ok(refused.rounds > 0);
 
     // The refusal reason is shown, so a live failure can be diagnosed.
     assert.match(fallback.lastError, /comment\/list\/: no response/);
@@ -217,17 +193,6 @@ test('refused direct requests are described in the status', async () => {
     const third = factory()(coded);
     third.command({action: 'start'});
     assert.match((await settle(third)).lastError, /status code 10201 \(Verify\)/);
-});
-
-test('with direct requests off the loader scrolls at once and takes the target from the page', async () => {
-    const env = apiEnv();
-    Object.assign(env, {comments: 0});
-    env.pageCommentCount = () => 598;
-    const loader = factory()(env);
-    loader.command({action: 'start', options: {direct: false}});
-    const status = await settle(loader);
-    assert.deepEqual([status.mode, status.total, status.requests, env.requests.length], ['scroll', 598, 0, 0]);
-    assert.ok(env.rounds > 0);
 });
 
 test('API mode stops when the cursor does not advance', async () => {
@@ -356,24 +321,6 @@ test('a persistent gap is reported as coverage, and limits skip the second pass'
     second.command({action: 'start', options: {max: 1000}});
     await settle(second);
     assert.equal(limited.requests.length, 3);
-});
-
-test('the comment target falls back to the page when the detail request fails', async () => {
-    const env = apiEnv({total: 10});
-    const original = env.fetchPage;
-    env.fetchPage = async (path, params) => path.startsWith('/@') ? null : original(path, params);
-    env.pageCommentCount = () => 1308;
-    const loader = factory()(env);
-    loader.command({action: 'start', options: {includeReplies: false}});
-    assert.equal((await settle(loader)).total, 1308);
-});
-
-test('visible comment counts are parsed in English and German formats', () => {
-    const context = {};
-    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '..', 'content', 'comment-loader.js'), 'utf8'), context);
-    const parse = context.tidalParseCount;
-    assert.deepEqual(['1308', '1.308', '14.1K', '1,2 Tsd.', '2 Mio.', '1308 Kommentare', ''].map(parse),
-        [1308, 1308, 14100, 1200, 2000000, 1308, null]);
 });
 
 test('reply threads already stored are not requested again', async () => {

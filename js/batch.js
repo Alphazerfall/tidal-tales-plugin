@@ -9,16 +9,14 @@
  * - a video-links job collects the comments of a pasted list of videos.
  *
  * Collecting works through the videos one by one: for each, the comment
- * loader runs in the background (or, with Direct requests off, in a
- * background tab) and the outcome is recorded. A job owns a folder in
+ * loader runs in the background and the outcome is recorded. A job owns a folder in
  * Downloads (tidaltales-comments/runs/<name>/) that fills as it goes:
  * sample.txt and run.json when its videos are known (frame.jsonl for a
  * hashtag job, candidates.jsonl for a list), comments/<id>.jsonl and
  * report.json after each video, comments.jsonl, comments_apify.json and the
  * final run.json when it is done. The jobs are stored in the local
  * database, so a browser restart pauses a job instead of losing it.
- * `batch` is the job the engine is working on (the popup's "collection
- * run"). Nothing leaves the browser.
+ * `batch` is the job the engine is working on. Nothing leaves the browser.
  */
 Object.assign(zeeschuimer, {
     batch: null,
@@ -55,8 +53,6 @@ Object.assign(zeeschuimer, {
                 job.message = 'Interrupted by a browser restart. Press Resume to continue.';
             }
             job.tabId = null;
-            // A batch from 2.9.0-2.9.4 kept its files in batches/<id>/.
-            if (!job.folder) Object.assign(job, {name: job.id, folder: `tidaltales-comments/batches/${job.id}`});
         }
         this.batch = this.jobs[this.jobs.length - 1] || null;
         await this.batch_save();
@@ -155,17 +151,6 @@ Object.assign(zeeschuimer, {
         return job;
     },
 
-    // The popup's collection run: a video list that waits for Start.
-    async batch_load(text, name, limits = {}) {
-        await this.batch_ready;
-        if (this.job_active()) throw new Error('Pause the running job before loading a new list.');
-        const {items, unknown} = await this.parse_links(text);
-        this.batch = this.job_add({type: 'links', name, limits, items, state: 'ready'});
-        await this.batch_save();
-        await this.run_start_files(this.batch);
-        return {queued: items.length, unknown, name: this.batch.name};
-    },
-
     // The dashboard's new job, queued behind the running one.
     async job_create({source, text, tag, maxVideos, review, name, limits}) {
         await this.batch_ready;
@@ -219,17 +204,10 @@ Object.assign(zeeschuimer, {
         return this.collect_start(job);
     },
 
-    // The popup's Start/Resume: the engine's job.
-    async batch_start() {
-        await this.batch_ready;
-        return this.batch ? this.job_start(this.batch.id) : null;
-    },
-
     // What the add-on, browser and settings were, for the methods section.
     client_info() {
         return {plugin_version: browser.runtime.getManifest().version, user_agent: navigator.userAgent, language: navigator.language,
-            time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone,
-            direct_requests: Boolean(this.capture_settings && this.capture_settings.options.cookielessRequests)};
+            time_zone: Intl.DateTimeFormat().resolvedOptions().timeZone};
     },
 
     job_begin(job, state, message) {
@@ -250,7 +228,7 @@ Object.assign(zeeschuimer, {
         await this.batch_save();
         let status = null, closed = false;
         try {
-            job.tabId = await this.open_tab(job.tabId, `https://www.tiktok.com/tag/${encodeURIComponent(search.tag)}`, true);
+            job.tabId = await this.open_window(job.tabId, `https://www.tiktok.com/tag/${encodeURIComponent(search.tag)}`);
             await this.sleep(1500);
             status = await this.loader_command(job.tabId, {action: 'start', options: {max: search.maxVideos || 0}});
             while (status && status.state === 'running' && job.state === 'searching') {
@@ -375,7 +353,7 @@ Object.assign(zeeschuimer, {
 
     // comments_apify.json: the job's comments so far, as Apify's TikTok
     // Comments Scraper exports them (the video rows supply the authors).
-    async run_save_apify(id = this.batch && this.batch.id, rows = null) {
+    async run_save_apify(id, rows = null) {
         const job = this.job(id);
         const ids = job.items.map(item => item.videoId);
         rows = rows || await db.items.where('data.aweme_id').anyOf(ids).toArray();
@@ -428,7 +406,7 @@ Object.assign(zeeschuimer, {
     },
 
     // Shows the job's folder in the file manager, by its run.json.
-    async run_show_folder(id = this.batch && this.batch.id) {
+    async run_show_folder(id) {
         const job = this.job(id);
         const wanted = `${job.folder}/run.json`;
         const files = await browser.downloads.search({query: [job.name]});
@@ -450,12 +428,12 @@ Object.assign(zeeschuimer, {
         return this.batch_status(job);
     },
 
-    // Pauses the engine's job (or the given one): a search stops, a
-    // collection finishes its current request and retries the video later.
-    async batch_pause(id = this.batch && this.batch.id) {
+    // Pauses a job: a search stops, a collection finishes its current
+    // request and retries the video later.
+    async batch_pause(id) {
         await this.batch_ready;
-        const job = id ? this.job(id) : null;
-        if (!job || !['running', 'searching', 'queued'].includes(job.state)) return this.batch_status(job);
+        const job = this.job(id);
+        if (!['running', 'searching', 'queued'].includes(job.state)) return this.batch_status(job);
         job.state = 'paused';
         job.message = job.frame || job.type !== 'hashtag' ? 'Paused. The current video will be retried when you resume.' : 'Paused. Resume searches again.';
         // batch_process and job_search notice within a second and stop the loader.
@@ -499,23 +477,17 @@ Object.assign(zeeschuimer, {
         }
     },
 
-    async batch_open(url) {
-        this.batch.tabId = await this.open_tab(this.batch.tabId, url);
-        return this.batch.tabId;
-    },
-
-    // Loads `url` in tab `tabId` if it still exists, else in a new background
-    // tab (or, with `ownWindow`, a new unfocused window the user can watch,
-    // which Firefox does not throttle), and waits for it. Returns the tab's id.
-    async open_tab(tabId, url, ownWindow = false) {
+    // Loads `url` in tab `tabId` if it still exists, else in a new unfocused
+    // window the user can watch (which Firefox does not throttle), and waits
+    // for it. Returns the tab's id.
+    async open_window(tabId, url) {
         let tab = null;
         if (tabId != null) {
             try { tab = await browser.tabs.get(tabId); } catch (_) { tab = null; }
         }
         const loaded = this.wait_for_tab_load();
         tab = tab ? await browser.tabs.update(tab.id, {url})
-            : ownWindow ? (await browser.windows.create({url, focused: false, width: 520, height: 900})).tabs[0]
-            : await browser.tabs.create({url, active: false});
+            : (await browser.windows.create({url, focused: false, width: 520, height: 900})).tabs[0];
         await loaded(tab.id);
         return tab.id;
     },
@@ -555,29 +527,21 @@ Object.assign(zeeschuimer, {
         };
     },
 
-    // With Direct requests on, the comment loader runs here in the background
-    // for the video's ID: no tab, no page load. Otherwise it scrolls the
-    // video page in one background tab. Returns the loader's command function.
-    async batch_controller(item) {
-        if (this.capture_settings.options.cookielessRequests) {
-            const loader = tidalCommentLoaderFactory(this.video_env(item));
-            return async message => loader.command(message.action === 'start' ? {...message, options: {...message.options, direct: true}} : message);
-        }
-        const tabId = await this.batch_open(item.url);
-        await this.sleep(1500);
-        return message => this.loader_command(tabId, message);
+    // The comment loader runs here in the background for the video's ID: no
+    // tab, no page load. Returns the loader's command function.
+    batch_controller(item) {
+        const loader = tidalCommentLoaderFactory(this.video_env(item));
+        return message => loader.command(message);
     },
 
     // The loader's page interface for a video loaded here in the background
-    // (a batch video, or an open video with Direct requests on, see
-    // loader_command): its requests are stored as if captured on the video's
-    // page (tab id -1). Without scroll, a refused request ends the run as
-    // refused.
+    // (a job's video, or an open video, see loader_command): its requests
+    // are stored as if captured on the video's page (tab id -1).
     video_env(item) {
         const page = {id: -1, url: item.url};
         return {
             now: () => Date.now(), path: () => new URL(item.url).pathname,
-            videoId: () => item.videoId, hashtag: () => null, pageCommentCount: () => null,
+            videoId: () => item.videoId, hashtag: () => null,
             fetchPage: (path, params) => this.direct_get({path, params}, page),
             known: videoId => this.known_comments(videoId),
             saveProgress: (videoId, threads, cursor) => this.video_progress_save(videoId, threads, cursor),
@@ -594,7 +558,6 @@ Object.assign(zeeschuimer, {
         let status = null;
         try {
             const command = await this.batch_controller(item);
-            // In a tab, a no-op if auto-load already started the loader.
             status = await command({action: 'start', options: this.run_options()});
             const progress = () => status ? [status.requests, status.comments, status.replies].join('/') : '';
             let last = progress(), lastChange = Date.now();
@@ -653,7 +616,7 @@ Object.assign(zeeschuimer, {
         const rows = await db.items.where('data.aweme_id').equals(item.videoId).toArray();
         const {records} = seminarComments(rows, this.run_id());
         if (records.length) await this.run_write(`comments/${item.videoId}.jsonl`, jsonl(records));
-        await this.run_write('report.json', JSON.stringify(this.batch_report(), null, 2));
+        await this.run_write('report.json', JSON.stringify(this.batch, null, 2));
     },
 
     // A job's progress. collected/expected: comments and replies loaded, and
@@ -674,10 +637,6 @@ Object.assign(zeeschuimer, {
             expected: handled.reduce((sum, item) => sum + (item.total || 0), 0),
             done: count('done'), failed: count('failed'), skipped: count('skipped'), pending: count('pending') + (current ? 1 : 0),
             current: current ? current.videoId : null, averageMs, waitUntil: batch.waitUntil, now: Date.now()};
-    },
-
-    batch_report() {
-        return this.batch ? JSON.parse(JSON.stringify(this.batch)) : null;
     },
 
     // Every job for the dashboard, newest first.

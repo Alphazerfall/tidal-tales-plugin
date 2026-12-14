@@ -32,6 +32,8 @@ db.version(5).stores({
 // TikTok user id: TikTok's signed avatar links expire about a day after
 // capture, so the comment viewer shows the stored copy.
 db.version(6).stores({avatars: 'key'});
+// 2.24: drops the never-used uploads table, inherited from Zeeschuimer.
+db.version(7).stores({uploads: null});
 
 // Deletes all but the newest row of each comment; returns how many went.
 async function dedupeComments(items) {
@@ -50,7 +52,7 @@ async function dedupeComments(items) {
 }
 
 window.zeeschuimer = {
-    modules: {}, session: null, tab_url_map: {}, queue: Promise.resolve(), download_jobs: new Map(),
+    parse_tiktok: null, session: null, tab_url_map: {}, queue: Promise.resolve(), download_jobs: new Map(),
     capture_settings: null, capture_revision: 0, settings_queue: Promise.resolve(),
     capture_defaults: {paused: false,
         // TikTok only; Instagram switches saved by versions before 2.8 are
@@ -58,15 +60,12 @@ window.zeeschuimer = {
         modules: {tiktok: true, comments: true},
         // TikTok options: capture only the video in the address bar (not feeds,
         // suggestions or preloads), and start the comment loader when one opens.
-        // cookielessRequests replaces 2.5's directRequests (page requests with
-        // cookies, off by default); the new key lets the new default apply.
-        options: {openVideoOnly: true, autoLoadComments: true, cookielessRequests: true}},
+        // Saved options that no longer exist (2.5-2.23's Direct requests) are
+        // dropped when the settings load.
+        options: {openVideoOnly: true, autoLoadComments: true}},
     autoloaded: {},
     // IDs of restricted videos seen this session; their comments are dropped.
     restricted_videos: new Set(),
-    register_module(name, domain, callback) {
-        this.modules[domain] = {name, callback};
-    },
     async init() {
         let loadedCaptureSettings;
         await db.transaction('rw', db.settings, db.nav, db.items, async () => {
@@ -112,21 +111,10 @@ window.zeeschuimer = {
     async setCaptureSettings(patch) {
         await this.ready;
         const update = async () => {
-            if (!patch || typeof patch !== 'object' || Array.isArray(patch)) throw new TypeError('Capture settings must be an object.');
-            if ('paused' in patch && typeof patch.paused !== 'boolean') throw new TypeError('paused must be a boolean.');
-            for (const group of ['modules', 'options']) {
-                if (group in patch && (!patch[group] || typeof patch[group] !== 'object' || Array.isArray(patch[group]))) {
-                    throw new TypeError(`${group} must be an object.`);
-                }
-                for (const [name, enabled] of Object.entries(patch[group] || {})) {
-                    if (!Object.prototype.hasOwnProperty.call(this.capture_defaults[group], name) || typeof enabled !== 'boolean') {
-                        throw new TypeError(`Invalid capture ${group === 'modules' ? 'module' : 'option'} setting: ${name}`);
-                    }
-                }
-            }
-            const next = {paused: 'paused' in patch ? patch.paused : this.capture_settings.paused,
-                modules: {...this.capture_settings.modules, ...patch.modules},
-                options: {...this.capture_settings.options, ...patch.options}};
+            // Unknown keys and non-boolean values fall back, as when loading.
+            const current = this.capture_settings, change = patch && typeof patch === 'object' ? patch : {};
+            const next = this.validate_capture_settings({paused: 'paused' in change ? change.paused : current.paused,
+                modules: {...current.modules, ...change.modules}, options: {...current.options, ...change.options}});
             // Keep the working settings unchanged if persistence fails.
             await db.settings.put({key: 'capture-settings', value: next});
             this.capture_settings = next;
@@ -160,15 +148,15 @@ window.zeeschuimer = {
             return match ? decodeURIComponent(match[1]).toLowerCase() : null;
         } catch (_) { return null; }
     },
-    platform_enabled(platform) {
+    platform_enabled() {
         if (!this.capture_settings || this.capture_settings.paused) return false;
-        return platform === 'tiktok.com' && (this.capture_settings.modules.tiktok || this.capture_settings.modules.comments);
+        return this.capture_settings.modules.tiktok || this.capture_settings.modules.comments;
     },
     // How an item is captured: null (skipped), 'full' (stored, media
     // downloaded), or 'candidate' (TikTok video listed on a hashtag page while
     // "only the open video" is on: stored as metadata for sampling, no media).
-    capture_mode(platform, item, pageUrl) {
-        if (!this.platform_enabled(platform)) return null;
+    capture_mode(item, pageUrl) {
+        if (!this.platform_enabled()) return null;
         const comment = String(item && item._tt_type || '').toLowerCase() === 'comment';
         const settings = this.capture_settings;
         if (!(comment ? settings.modules.comments : settings.modules.tiktok)) return null;
@@ -191,8 +179,7 @@ window.zeeschuimer = {
     listener(details) {
         // Extension downloads have no browsing tab and must never be captured again.
         if (details.tabId < 0) return {};
-        const platform = this.platform_for_url(details.url);
-        if (!this.platform_enabled(platform)) return {};
+        if (this.platform_for_url(details.url) !== 'tiktok.com' || !this.platform_enabled()) return {};
         const captureRevision = this.capture_revision;
         let filter;
         try { filter = browser.webRequest.filterResponseData(details.requestId); }
@@ -243,55 +230,55 @@ window.zeeschuimer = {
             nav.id = await db.nav.add(nav);
         }
         const nav_index = `${this.session}:${tabId}:${nav.index}`;
-        for (const [platform, module] of Object.entries(this.modules)) {
-            if (captureRevision !== this.capture_revision || !this.platform_enabled(platform)) continue;
-            let items;
-            try { items = await module.callback(response, source_platform_url, source_url); }
-            catch (error) { console.error(`Unable to parse ${module.name}:`, error); continue; }
-            for (const item of items || []) {
-                if (captureRevision !== this.capture_revision || !this.capture_mode(platform, item, source_platform_url)) continue;
-                const item_id = String(item.id || item.pk || '');
-                if (!item_id) continue;
-                stored++;
-                // Serialized response processing makes this check and insert atomic
-                // relative to other capture jobs, and scopes IDs by platform.
-                // A video gets a row per visit (an observation); a comment has
-                // one row, which later captures update.
-                const existing = item._tt_type === 'comment'
-                    ? await db.items.where('item_id').equals(item_id)
-                        .filter(row => row.source_platform === platform && Boolean(row.data) && row.data._tt_type === 'comment').first()
-                    : await db.items.where({item_id, nav_index}).filter(row => row.source_platform === platform).first();
-                if (existing && JSON.stringify(existing.data) === JSON.stringify(item)) continue;
-                // Detail responses may add media URLs missing from a profile grid.
-                const data = existing ? {...existing.data} : {};
-                for (const [key, value] of Object.entries(item)) {
-                    if (value != null && (!Array.isArray(value) || value.length || !data[key])) data[key] = value;
-                }
-                if (existing && JSON.stringify(existing.data) === JSON.stringify(data)) continue;
-                // Settings may change while the duplicate lookup is awaiting IndexedDB.
-                const mode = captureRevision === this.capture_revision && this.capture_mode(platform, item, source_platform_url);
-                if (!mode) continue;
-                // Comments and hashtag candidates live only in the database and
-                // the exports; a file per comment would flood the download queue,
-                // and candidate media is only downloaded for the drawn sample.
-                const metadataOnly = item._tt_type === 'comment' || mode === 'candidate';
-                const row = {nav_index, item_id, timestamp_collected: Date.now(),
-                    source_platform: platform, source_platform_url, source_url,
-                    user_agent: navigator.userAgent, data,
-                    download_status: metadataOnly ? 'not_applicable' : 'pending', local_files: []};
-                if (hashtag && item._tt_type !== 'comment') row.candidate_hashtag = hashtag;
-                if (existing) { row.id = existing.id; await db.items.update(row.id, row); }
-                else row.id = await db.items.add(row);
-                if (item._tt_type === 'comment') this.queue_avatar(item.user);
-                if (metadataOnly) continue;
-                // Downloads have a separate bounded queue and cannot block capture.
-                const previous = this.download_jobs.get(row.id) || Promise.resolve();
-                const job = previous.then(() => tidalStorage.save(row)).then(result => db.items.update(row.id, result))
-                    .catch(error => db.items.update(row.id, {download_status: 'failed', download_error: String(error)}))
-                    .catch(error => console.error('Unable to record download status:', error));
-                this.download_jobs.set(row.id, job);
-                job.finally(() => { if (this.download_jobs.get(row.id) === job) this.download_jobs.delete(row.id); });
+        // Every row is TikTok's; source_platform stays for older databases.
+        const platform = 'tiktok.com';
+        if (captureRevision !== this.capture_revision || !this.platform_enabled()) return 0;
+        let items;
+        try { items = await this.parse_tiktok(response, source_platform_url, source_url); }
+        catch (error) { console.error('Unable to parse the TikTok response:', error); return 0; }
+        for (const item of items || []) {
+            if (captureRevision !== this.capture_revision || !this.capture_mode(item, source_platform_url)) continue;
+            const item_id = String(item.id || item.pk || '');
+            if (!item_id) continue;
+            stored++;
+            // Serialized response processing makes this check and insert atomic
+            // relative to other capture jobs, and scopes IDs by platform.
+            // A video gets a row per visit (an observation); a comment has
+            // one row, which later captures update.
+            const existing = item._tt_type === 'comment'
+                ? await db.items.where('item_id').equals(item_id)
+                    .filter(row => row.source_platform === platform && Boolean(row.data) && row.data._tt_type === 'comment').first()
+                : await db.items.where({item_id, nav_index}).filter(row => row.source_platform === platform).first();
+            if (existing && JSON.stringify(existing.data) === JSON.stringify(item)) continue;
+            // Detail responses may add media URLs missing from a profile grid.
+            const data = existing ? {...existing.data} : {};
+            for (const [key, value] of Object.entries(item)) {
+                if (value != null && (!Array.isArray(value) || value.length || !data[key])) data[key] = value;
             }
+            if (existing && JSON.stringify(existing.data) === JSON.stringify(data)) continue;
+            // Settings may change while the duplicate lookup is awaiting IndexedDB.
+            const mode = captureRevision === this.capture_revision && this.capture_mode(item, source_platform_url);
+            if (!mode) continue;
+            // Comments and hashtag candidates live only in the database and
+            // the exports; a file per comment would flood the download queue,
+            // and candidate media is only downloaded for the drawn sample.
+            const metadataOnly = item._tt_type === 'comment' || mode === 'candidate';
+            const row = {nav_index, item_id, timestamp_collected: Date.now(),
+                source_platform: platform, source_platform_url, source_url,
+                user_agent: navigator.userAgent, data,
+                download_status: metadataOnly ? 'not_applicable' : 'pending', local_files: []};
+            if (hashtag && item._tt_type !== 'comment') row.candidate_hashtag = hashtag;
+            if (existing) { row.id = existing.id; await db.items.update(row.id, row); }
+            else row.id = await db.items.add(row);
+            if (item._tt_type === 'comment') this.queue_avatar(item.user);
+            if (metadataOnly) continue;
+            // Downloads have a separate bounded queue and cannot block capture.
+            const previous = this.download_jobs.get(row.id) || Promise.resolve();
+            const job = previous.then(() => tidalStorage.save(row)).then(result => db.items.update(row.id, result))
+                .catch(error => db.items.update(row.id, {download_status: 'failed', download_error: String(error)}))
+                .catch(error => console.error('Unable to record download status:', error));
+            this.download_jobs.set(row.id, job);
+            job.finally(() => { if (this.download_jobs.get(row.id) === job) this.download_jobs.delete(row.id); });
         }
         return stored;
     },
@@ -551,29 +538,21 @@ window.zeeschuimer = {
             for (const prefix of ['finished-threads:', 'list-cursor:']) await db.settings.where('key').startsWith(prefix).delete();
         });
     },
-    // Loaders of open videos with Direct requests on, keyed by video ID:
+    // Loaders of open videos, keyed by video ID:
     // {loader, manual}. tab_videos: the video each tab's loader is for.
     video_loaders: {},
     tab_videos: {},
-    // Commands the loader for a tab's page (popup, auto-load, hashtag search,
-    // batch in a tab). With Direct requests on, a video's loader runs here in
-    // the background, like a batch video (see video_env in batch.js): Firefox
-    // throttles timers in background tabs (measured ~3 s per request there),
-    // and TikTok moving the tab on to the next video does not stop it.
-    // Hashtag pages and scroll mode need the page, so their loader runs
-    // inside the tab; injecting it again is a no-op that returns its status.
+    // Commands the loader for a tab's page (popup, auto-load, hashtag job).
+    // A video's loader runs here in the background, like a job's videos (see
+    // video_env in batch.js): Firefox throttles timers in background tabs
+    // (measured ~3 s per request there), and TikTok moving the tab on to the
+    // next video does not stop it. A hashtag page needs the page, so its
+    // loader runs inside the tab; injecting it again is a no-op that returns
+    // its status.
     async loader_command(tabId, message) {
-        const direct = Boolean(this.capture_settings && this.capture_settings.options.cookielessRequests);
-        if (direct) {
-            const url = (await browser.tabs.get(tabId)).url;
-            const videoId = this.tiktok_video_id(url);
-            if (videoId) return this.video_loader_command(tabId, videoId, url, message);
-        }
-        // Every start carries the Direct requests setting, whoever starts it
-        // (popup, auto-load or batch).
-        if (message.action === 'start') {
-            message = Object.assign({}, message, {options: Object.assign({}, message.options, {direct})});
-        }
+        const url = (await browser.tabs.get(tabId)).url;
+        const videoId = this.tiktok_video_id(url);
+        if (videoId) return this.video_loader_command(tabId, videoId, url, message);
         await browser.tabs.executeScript(tabId, {file: '/content/comment-loader.js'});
         const [status] = await browser.tabs.executeScript(tabId,
             {code: `tidalCommentLoader.command(${JSON.stringify(message)})`});
@@ -593,7 +572,7 @@ window.zeeschuimer = {
                     loader: tidalCommentLoaderFactory(this.video_env({videoId, url: url.split(/[?#]/)[0]}))};
             }
             if (message.manual) entry.manual = true;
-            return entry.loader.command({...message, options: {...message.options, direct: true}});
+            return entry.loader.command(message);
         }
         return entry ? entry.loader.command(message) : {state: 'idle'};
     },
@@ -652,12 +631,7 @@ browser.webNavigation.onHistoryStateUpdated.addListener(details => zeeschuimer.a
 browser.runtime.onMessage.addListener((message, sender) => {
     // Only the extension's own loader, running in a TikTok tab.
     if (!message || sender.id !== browser.runtime.id || !sender.tab) return undefined;
-    if (message.type === 'tidal-direct-get') return zeeschuimer.direct_get(message, sender.tab);
-    if (message.type === 'tidal-known-comments') return zeeschuimer.known_comments(message.videoId);
     if (message.type === 'tidal-captcha') return zeeschuimer.captcha_seen(sender.tab.id, Boolean(message.on));
-    if (message.type === 'tidal-video-progress') {
-        return zeeschuimer.video_progress_save(String(message.videoId), Array.isArray(message.threads) ? message.threads : [], message.cursor);
-    }
     return undefined;
 });
 browser.tabs.onRemoved.addListener(tabId => {

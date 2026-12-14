@@ -50,10 +50,6 @@ summary { cursor: pointer; color: #657580; font-size: 11px; }
 .switch:checked::before { left: 15px; }
 .switch:disabled { opacity: .45; cursor: default; }
 button:focus-visible, input:focus-visible, a:focus-visible, summary:focus-visible { outline: 2px solid #b8561a; outline-offset: 3px; }
-.batch input[type=text] { width: 100%; font: inherit; font-size: 12px; border: 1px solid #c9d3d8; border-radius: 6px; padding: 5px 6px; margin-bottom: 2px; }
-.batch textarea { width: 100%; font: 11px/1.4 ui-monospace, monospace; border: 1px solid #c9d3d8; border-radius: 6px; padding: 6px; resize: vertical; }
-.batch-buttons { display: flex; gap: 8px; margin: 6px 0 8px; }
-.batch-buttons button { flex: 1; }
 progress { display: block; width: 100%; height: 8px; margin: 2px 0 6px; accent-color: #b8561a; }
 progress[hidden] { display: none; }
 .loader-line { margin: 0 0 4px; font-size: 11px; color: #657580; font-variant-numeric: tabular-nums; }

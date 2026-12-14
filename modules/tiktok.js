@@ -74,5 +74,5 @@
             .map(item => Object.assign({}, item, { _tt_type: 'video' }));
     }
 
-    zeeschuimer.register_module('TikTok videos', 'tiktok.com', capture);
+    zeeschuimer.parse_tiktok = capture;
 })();
