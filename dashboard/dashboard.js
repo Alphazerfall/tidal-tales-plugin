@@ -1,6 +1,6 @@
-/* The dashboard: the collection on one page. Find a hashtag's videos (as
- * cards with thumbnails), pick some, collect their comments as a run, and
- * watch each video's comments and download arrive. Everything comes from the
+/* The dashboard: the collection on one page. Start hashtag searches, follow
+ * them and the collection run as jobs, and see a job's videos (as cards with
+ * thumbnails) under Results; pick some and collect their comments as a run. Everything comes from the
  * background page (zs-background.js, batch.js); nothing leaves the browser.
  */
 const $ = id => document.getElementById(id);
@@ -38,49 +38,81 @@ function viewQuery() {
     return view === 'run' ? {run: true} : view && view.startsWith('tag:') ? {tag: view.slice(4)} : {};
 }
 
-function renderViews(hashtags) {
-    // A search's hashtag is listed before its first video arrives.
-    if (searchStatus && !hashtags.some(({tag}) => tag === searchStatus.tag)) hashtags = [...hashtags, {tag: searchStatus.tag, videos: 0}];
-    const options = [...hashtags.map(({tag, videos}) => [`tag:${tag}`, `#${tag} (${full(videos)})`])];
-    if (batchStatus) options.push(['run', `Run: ${batchStatus.name}`]);
-    options.push(['all', 'All stored videos']);
-    // A new search shows its hashtag; otherwise the run, then the first hashtag.
-    if (!view || !options.some(([value]) => value === view)) {
-        view = batchStatus && ['running', 'paused'].includes(batchStatus.state) ? 'run' : options[0][0];
-    }
-    const select = $('view');
-    const signature = JSON.stringify(options);
-    if (select.dataset.signature !== signature) {
-        select.replaceChildren(...options.map(([value, label]) => new Option(label, value)));
-        select.dataset.signature = signature;
-    }
-    select.value = view;
+function el(tag, className, text) {
+    const node = document.createElement(tag);
+    if (className) node.className = className;
+    if (text != null) node.textContent = text;
+    return node;
 }
 
-function renderSearch() {
-    const running = Boolean(searchStatus && searchStatus.state === 'running');
-    $('search-toggle').textContent = running ? 'Stop' : 'Find videos';
-    // Also after it ends: a captcha in the background tab stops the search
-    // without the user seeing it.
-    $('search-show').hidden = !searchStatus;
-    if (!searchStatus) return;
-    // The videos found are the hashtag's count in "Show"; the loader counts
-    // cards drawn on the page, which a captcha hides.
-    $('search-status').textContent = [`#${searchStatus.tag}:`, searchStatus.message, searchStatus.lastError].filter(Boolean).join(' ');
+// The jobs: the collection run, every hashtag search (the running one with
+// its live status) and all stored videos. Clicking one shows its videos
+// under Results; its buttons act on it.
+function jobList(hashtags, stats) {
+    const jobs = [];
+    const run = batchSummary(batchStatus);
+    if (run) {
+        const state = batchStatus.state;
+        const actions = [];
+        if (state === 'running') actions.push(['Pause', () => bg().batch_pause()]);
+        else if (batchStatus.pending) actions.push([state === 'paused' ? 'Resume' : 'Start', () => bg().batch_start()]);
+        actions.push(['Open run folder', () => bg().run_show_folder()]);
+        jobs.push({key: 'run', title: 'Collection run', status: run.progress, detail: run.detail, fraction: run.fraction || 0, actions,
+            empty: 'This run has no videos.'});
+    }
+    // A new search is listed before its first video arrives.
+    if (searchStatus && !hashtags.some(({tag}) => tag === searchStatus.tag)) hashtags = [{tag: searchStatus.tag, videos: 0}, ...hashtags];
+    for (const {tag, videos} of hashtags) {
+        const live = searchStatus && searchStatus.tag === tag ? searchStatus : null;
+        const running = Boolean(live && live.state === 'running');
+        const actions = running ? [['Stop', () => bg().search_stop()]] : [];
+        // Also after it ends: a captcha in the background tab can stop it unseen.
+        if (live) actions.push(['Show the TikTok tab', () => bg().search_show()]);
+        jobs.push({key: `tag:${tag}`, title: `#${tag}`, status: `${plural(videos, 'video')} found${running ? ' · searching…' : ''}`,
+            detail: live ? [live.message, live.lastError].filter(Boolean).join(' ') : '', actions,
+            empty: running ? 'No videos yet; the search is still scrolling TikTok\'s hashtag page.' : `No videos found for #${tag}.`});
+    }
+    jobs.push({key: 'all', title: 'All stored videos', status: plural(stats.media, 'video'), actions: [],
+        empty: 'No videos stored yet. Start a hashtag search above, or open TikTok videos while capture is on.'});
+    return jobs;
 }
 
-function renderRun() {
-    const summary = batchSummary(batchStatus);
-    $('run-panel').hidden = !summary;
-    if (!summary) return;
-    $('run-progress').textContent = summary.progress;
-    $('run-detail').textContent = summary.detail;
-    $('run-bar').value = summary.fraction || 0;
-    const running = batchStatus.state === 'running';
-    $('run-toggle').textContent = running ? 'Pause' : batchStatus.state === 'paused' ? 'Resume' : 'Start';
-    // A finished run has nothing to start; the button returns with a new one.
-    $('run-toggle').hidden = !running && !batchStatus.pending;
-    $('run-toggle').disabled = busy;
+function jobElement(job) {
+    const item = el('li', `job${job.key === view ? ' selected' : ''}`);
+    const main = el('button', 'job-main');
+    main.setAttribute('aria-pressed', String(job.key === view));
+    main.append(el('strong', '', job.title), el('span', 'job-status', job.status));
+    main.addEventListener('click', () => { view = job.key; refresh(); });
+    const actions = el('div', 'job-actions');
+    for (const [label, action] of job.actions) {
+        const button = el('button', 'secondary', label);
+        button.disabled = busy;
+        button.addEventListener('click', () => act(action));
+        actions.append(button);
+    }
+    item.append(main, actions);
+    if (job.fraction != null) {
+        const bar = el('progress');
+        bar.max = 1;
+        bar.value = job.fraction;
+        item.append(bar);
+    }
+    if (job.detail) item.append(el('p', 'job-detail', job.detail));
+    return item;
+}
+
+function renderJobs(hashtags, stats) {
+    const jobs = jobList(hashtags, stats);
+    // Without a choice: the running run, else the running search, else the first job.
+    if (!jobs.some(job => job.key === view)) {
+        view = batchStatus && ['running', 'paused'].includes(batchStatus.state) ? 'run'
+            : searchStatus && searchStatus.state === 'running' ? `tag:${searchStatus.tag}` : jobs[0].key;
+    }
+    $('jobs').replaceChildren(...jobs.map(jobElement));
+    const current = jobs.find(job => job.key === view);
+    $('results-title').textContent = `Results · ${current.title}`;
+    $('empty').textContent = current.empty;
+    $('search-toggle').textContent = searchStatus && searchStatus.state === 'running' ? 'Stop' : 'Find videos';
 }
 
 function renderSelection() {
@@ -91,7 +123,7 @@ function renderSelection() {
     $('run-start').title = batchStatus && batchStatus.state === 'running' ? 'Pause the running run first.' : '';
     for (const [id, element] of elements) {
         element.classList.toggle('selected', selected.has(id));
-        element.querySelector('.who input').checked = selected.has(id);
+        element.querySelector('.pick input').checked = selected.has(id);
     }
 }
 
@@ -102,9 +134,14 @@ function cardElement(card) {
         const image = element.querySelector('img');
         // Cover URLs from TikTok expire; an expired one shows the grey box.
         image.addEventListener('error', () => image.removeAttribute('src'));
-        element.querySelector('.who input').addEventListener('change', event => {
-            if (event.target.checked) selected.add(card.id); else selected.delete(card.id);
+        const toggle = on => {
+            if (on) selected.add(card.id); else selected.delete(card.id);
             renderSelection();
+        };
+        element.querySelector('.pick input').addEventListener('change', event => toggle(event.target.checked));
+        // The card's text selects too; the cover opens the detail page.
+        element.querySelector('.meta').addEventListener('click', event => {
+            if (!event.target.closest('a')) toggle(!selected.has(card.id));
         });
         elements.set(card.id, element);
     }
@@ -187,9 +224,7 @@ async function update() {
     searchStatus = search;
     batchStatus = zs.batch_status();
     renderHeader(stats);
-    renderViews(hashtags);
-    renderSearch();
-    renderRun();
+    renderJobs(hashtags, stats);
     // The cards (with each video's raw data) reload only when the view or
     // the stored videos change; the live numbers below are index reads.
     const want = [view, stats.media, stats.candidates, batchStatus && batchStatus.id].join('|');
@@ -229,17 +264,11 @@ function startRun() {
 
 document.addEventListener('DOMContentLoaded', () => {
     $('search-form').addEventListener('submit', toggleSearch);
-    $('search-show').addEventListener('click', () => act(() => bg().search_show()));
     $('captcha-show').addEventListener('click', () => act(() => bg().captcha_show()));
-    $('view').addEventListener('change', event => { view = event.target.value; refresh(); });
     $('sort').addEventListener('change', renderCards);
     $('select-all').addEventListener('click', () => { for (const card of cards) selected.add(card.id); renderSelection(); });
     $('select-none').addEventListener('click', () => { selected.clear(); renderSelection(); });
     $('run-start').addEventListener('click', startRun);
-    $('run-toggle').addEventListener('click', () => act(async () => {
-        if (batchStatus.state === 'running') await bg().batch_pause(); else await bg().batch_start();
-    }));
-    $('run-folder').addEventListener('click', () => act(() => bg().run_show_folder()));
     refresh();
     const timer = window.setInterval(refresh, 3000);
     window.addEventListener('unload', () => window.clearInterval(timer), {once: true});

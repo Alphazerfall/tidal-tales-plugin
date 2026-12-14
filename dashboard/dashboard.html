@@ -16,42 +16,36 @@
     <p id="capture-hint" class="notice warn" hidden></p>
     <div id="message" class="notice" role="status" aria-live="polite" hidden></div>
 
-    <section id="run-panel" class="box run" aria-labelledby="run-title" hidden>
-        <h2 id="run-title">Collection run</h2>
-        <p id="run-progress" class="line strong"></p>
-        <progress id="run-bar" max="1" aria-label="Videos processed"></progress>
-        <p id="run-detail" class="line muted"></p>
-        <div class="row">
-            <button id="run-toggle" class="secondary">Pause</button>
-            <button id="run-folder" class="secondary">Open run folder</button>
-        </div>
-    </section>
     <section class="box search" aria-labelledby="search-title">
-        <h2 id="search-title">Find videos by hashtag</h2>
         <form id="search-form" class="row">
+            <h2 id="search-title">New hashtag search</h2>
             <input id="search-tag" type="search" placeholder="#bundestag" spellcheck="false" aria-label="Hashtag">
             <label class="muted">Max <input id="search-max" type="number" min="0" step="1" placeholder="All" aria-label="Maximum number of videos"></label>
             <button id="search-toggle" class="primary">Find videos</button>
         </form>
-        <p id="search-status" class="line" aria-live="polite">TikTok's hashtag page opens in a background tab and is scrolled; its videos appear below.</p>
-        <button id="search-show" class="secondary" hidden>Show the TikTok tab</button>
+        <p class="sub muted">TikTok's hashtag page opens in a background tab and is scrolled; the search appears under Jobs and its videos under Results.</p>
     </section>
 
-    <section aria-label="Videos">
+    <section aria-labelledby="jobs-title">
+        <h2 id="jobs-title" class="section-title">Jobs</h2>
+        <ul id="jobs" class="jobs box"></ul>
+    </section>
+
+    <section aria-labelledby="results-title">
         <div class="toolbar">
-            <label>Show <select id="view" aria-label="Which videos to show"></select></label>
+            <h2 id="results-title" class="section-title">Results</h2>
+            <span id="shown" class="muted"></span>
+            <span class="spacer"></span>
             <label>Sort <select id="sort">
                 <option value="rank">TikTok's order</option>
                 <option value="comments">Most comments</option>
                 <option value="plays">Most views</option>
                 <option value="postedAt">Newest</option>
             </select></label>
-            <span id="shown" class="muted"></span>
-            <span class="spacer"></span>
             <button id="select-all" class="link">Select all shown</button>
         </div>
         <div id="grid" class="grid"></div>
-        <p id="empty" class="muted empty" hidden>No videos here yet. Find videos by hashtag above, or open TikTok videos while capture is on.</p>
+        <p id="empty" class="muted empty box" hidden></p>
     </section>
 
     <div id="selection-bar" class="selection-bar" role="region" aria-label="Selected videos" hidden>
@@ -65,8 +59,9 @@
     <template id="card-template">
         <article class="card">
             <a class="thumb" aria-label="Open the video with its comments"><img loading="lazy" alt=""></a>
-            <div class="meta">
-                <label class="who"><input type="checkbox" aria-label="Select this video"> <span></span></label>
+            <label class="pick" title="Select for a collection run"><input type="checkbox" aria-label="Select this video"></label>
+            <div class="meta" title="Click to select">
+                <p class="who"><span></span></p>
                 <p class="desc"></p>
                 <p class="stats"></p>
                 <progress max="1" hidden></progress>
