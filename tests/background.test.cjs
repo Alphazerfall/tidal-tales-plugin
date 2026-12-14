@@ -437,6 +437,26 @@ test('a job\'s video is loaded in the background without a tab',async()=>{
     assert.deepEqual(tables.items.rows.filter(r=>r.data._tt_type==='comment').map(r=>r.item_id).sort(),['1','2','3']);
     assert.equal(injected.length,0);
 });
+test('a job saves every video first, then collects comments, without downloading a video twice',async()=>{
+    const {zs,context,downloads,texts}=harness();await zs.ready;await zs.batch_ready;
+    vm.runInContext(fs.readFileSync('modules/tiktok.js','utf8'),context);
+    zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];
+    context.AbortSignal={timeout:()=>null};
+    const requested=[];
+    const page=id=>videoPage({id,author:{uniqueId:'a'},stats:{commentCount:1},video:{playAddr:`https://v16.tiktok.com/video/${id}.mp4`}});
+    context.fetch=async url=>{const path=new URL(url).pathname;requested.push(path);
+        const body=path.startsWith('/@')?page(path.split('/').pop()):{status_code:0,comments:[],has_more:0,cursor:0,total:0};
+        return {ok:true,status:200,text:async()=>typeof body==='string'?body:JSON.stringify(body)};};
+    await zs.job_create({source:'links',text:'111\n222'});await zs.batch_run;
+    await Promise.all(zs.download_jobs.values());
+    assert.deepEqual(requested.slice(0,2),['/@_/video/111','/@_/video/222']);
+    assert.ok(requested.indexOf('/api/comment/list/')>1);
+    assert.deepEqual([zs.batch_status().phase,zs.batch_status().media,zs.batch.state],['comments',2,'done']);
+    // Each video's files once, although each page was fetched twice.
+    assert.deepEqual(downloads.map(row=>row.item_id),['111','222']);
+    const run=JSON.parse(texts[`tidaltales-comments/runs/${zs.batch.name}/run.json`]);
+    assert.deepEqual([run.videos.saved_first,run.videos.first_pass_complete],[2,true]);
+});
 test('a refused batch request in the background is retried, not scrolled',async()=>{
     const {zs,context}=harness();await zs.ready;await zs.batch_ready;
     zs.sleep=async()=>{};zs.BATCH_PAUSE_MS=[0,0];zs.BATCH_RATE_LIMIT_WAIT_MS=0;
@@ -456,7 +476,8 @@ test('private videos and their comments are not stored; the batch skips them',as
     context.fetch=async url=>{const path=new URL(url).pathname;requested.push(path);const body=pages[path];return {ok:true,status:200,text:async()=>typeof body==='string'?body:JSON.stringify(body)};};
     await zs.job_create({source:'links',text:'999'});await zs.batch_run;
     assert.deepEqual([zs.batch.items[0].state,zs.batch_status().skipped],['skipped',1]);
-    assert.deepEqual(requested,['/@_/video/999']);
+    // The media pass and the comment pass each fetch the video page; the comments never.
+    assert.deepEqual(requested,['/@_/video/999','/@_/video/999']);
     // Passive capture: a comment arriving after its private video is dropped too.
     await zs.parse_request(JSON.stringify(pages['/api/comment/list/']),'https://www.tiktok.com/@_/video/999',
         'https://www.tiktok.com/api/comment/list/?aweme_id=999',-1);
@@ -499,7 +520,7 @@ test('deleted videos are skipped with their cause; other TikTok codes are report
     assert.equal(blocked.state,'failed');
     assert.match(blocked.message,/status 10216 \(blocked\)/);
     assert.ok(requested.includes('/api/comment/list/'));
-    assert.equal(requested.filter(path=>path==='/@_/video/111').length,1);
+    assert.equal(requested.filter(path=>path==='/@_/video/111').length,2); // media pass + comment pass
 });
 test('video status reports the newest capture of a video and its files',async()=>{
     const {zs,tables}=harness();await zs.ready;

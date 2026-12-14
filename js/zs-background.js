@@ -263,15 +263,22 @@ window.zeeschuimer = {
             // the exports; a file per comment would flood the download queue,
             // and candidate media is only downloaded for the drawn sample.
             const metadataOnly = item._tt_type === 'comment' || mode === 'candidate';
+            // The add-on's own page fetches (tab -1) get the full video page
+            // each time, so a video whose files are saved already (e.g. by a
+            // job's media pass, before its comment pass) is recorded again
+            // without a second download; the files are the same. In a tab, a
+            // detail response can add media a grid lacked, so it saves again.
+            const saved = !metadataOnly && tabId === -1 ? await db.items.where('item_id').equals(item_id)
+                .filter(other => other.source_platform === platform && other.download_status === 'complete').first() : null;
             const row = {nav_index, item_id, timestamp_collected: Date.now(),
                 source_platform: platform, source_platform_url, source_url,
                 user_agent: navigator.userAgent, data,
-                download_status: metadataOnly ? 'not_applicable' : 'pending', local_files: []};
+                download_status: metadataOnly ? 'not_applicable' : saved ? 'complete' : 'pending', local_files: saved ? saved.local_files : []};
             if (hashtag && item._tt_type !== 'comment') row.candidate_hashtag = hashtag;
             if (existing) { row.id = existing.id; await db.items.update(row.id, row); }
             else row.id = await db.items.add(row);
             if (item._tt_type === 'comment') this.queue_avatar(item.user);
-            if (metadataOnly) continue;
+            if (metadataOnly || saved) continue;
             // Downloads have a separate bounded queue and cannot block capture.
             const previous = this.download_jobs.get(row.id) || Promise.resolve();
             const job = previous.then(() => tidalStorage.save(row)).then(result => db.items.update(row.id, result))

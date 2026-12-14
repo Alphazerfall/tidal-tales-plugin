@@ -91,8 +91,12 @@ function jobStatus(job) {
     if (!job.total) return '';
     if (job.state === 'review') return `${plural(job.total, 'video')} found; select the ones to collect`;
     if (['running', 'paused'].includes(job.state)) {
+        if (job.phase === 'media') return `saving videos first: ${full(job.media)} / ${full(job.total)}; comments follow`;
         const summary = batchSummary({...job, name: ''});
-        return [summary.progress.replace(/^[^·]+· /, ''), summary.detail].filter(Boolean).join(' · ');
+        // The current video's live count: a video can take minutes.
+        const live = job.live && `video ${full(job.done + job.failed + job.skipped + 1)}: ${full(job.live.comments + job.live.replies)}` +
+            `${job.live.total ? ` / ${full(job.live.total)}` : ''} comments`;
+        return [summary.progress.replace(/^[^·]+· /, ''), live, summary.detail].filter(Boolean).join(' · ');
     }
     return [plural(job.total, 'video'), plural(job.collected || 0, 'comment'), job.finishedAt && when(job.finishedAt)].filter(Boolean).join(' · ');
 }
@@ -204,7 +208,8 @@ function renderJobs(hashtags, stats) {
     }
     $('jobs').replaceChildren(...jobs.map(job => listItem({key: `job:${job.id}`, title: jobTitle(job), state: job.state,
         status: [job.name, jobStatus(job)].filter(Boolean).join(' · '), actions: jobActions(job),
-        fraction: job.total && ['running', 'paused'].includes(job.state) ? batchSummary(job).fraction || 0 : null,
+        fraction: !job.total || !['running', 'paused'].includes(job.state) ? null
+            : job.phase === 'media' ? job.media / job.total : batchSummary(job).fraction || 0,
         details: `job:${job.id}` === view ? jobDetails(job) : null})));
     if (!jobs.length) $('jobs').append(el('li', 'job muted', 'No jobs yet. Add one above.'));
     const span = ({first, last}) => first ? ` · found ${new Date(first).toISOString().slice(0, 10)}${last - first > 86400000 ? ` – ${new Date(last).toISOString().slice(0, 10)}` : ''}` : '';

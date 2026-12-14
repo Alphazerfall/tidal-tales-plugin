@@ -385,7 +385,9 @@ Object.assign(zeeschuimer, {
             created_at: iso(job.createdAt), started_at: iso(job.startedAt), finished_at: iso(job.finishedAt), hashtags: job.hashtags || [],
             search: search || null, sample: job.sample || null,
             limits: job.limits || {commentsPerVideo: null, repliesPerComment: null},
-            videos: {total: status.total, done: status.done, failed: status.failed, skipped: status.skipped},
+            videos: {total: status.total, done: status.done, failed: status.failed, skipped: status.skipped,
+                // The first pass: video pages fetched (metadata and files) before any comments.
+                saved_first: status.media, first_pass_complete: Boolean(job.mediaDone)},
             comments: {collected: status.collected, tiktok_count: status.expected},
             events: {captchas: job.events.captchas, rate_limit_waits: job.events.rateLimits},
             client: job.client || null, settings: this.capture_settings_snapshot(),
@@ -441,8 +443,31 @@ Object.assign(zeeschuimer, {
         return this.batch_status(job);
     },
 
+    // First pass of a collection: each video's page once, so the metadata
+    // and the video file of the whole sample are saved within minutes,
+    // before the hours its comments take (a video deleted meanwhile stays in
+    // the sample). The comment pass fetches the page again for TikTok's
+    // comment count; the file is not downloaded twice (see parse_request).
+    // Jobs from before 2.26 start this pass for their remaining videos.
+    async batch_media(job) {
+        for (const item of job.items) {
+            if (job.state !== 'running') return;
+            if (item.state !== 'pending' || item.mediaAt) continue;
+            const page = await this.direct_get({path: new URL(item.url).pathname}, {id: -1, url: item.url}).catch(() => null);
+            // A refusal (rate limit) ends this pass; the comment pass, which
+            // retries with pauses, fetches the remaining pages itself.
+            if (page && [403, 429].includes(page.status)) break;
+            item.mediaAt = Date.now();
+            await this.batch_save();
+            const [min, max] = this.BATCH_PAUSE_MS;
+            await this.batch_wait((min + Math.random() * (max - min)) / 2);
+        }
+        if (job.state === 'running') job.mediaDone = true;
+    },
+
     async batch_loop() {
         const job = this.batch;
+        if (!job.mediaDone) await this.batch_media(job);
         while (job.state === 'running') {
             const item = job.items.find(entry => entry.state === 'pending');
             if (!item) {
@@ -564,6 +589,8 @@ Object.assign(zeeschuimer, {
             while (status && status.state === 'running' && this.batch.state === 'running' && Date.now() - lastChange < this.BATCH_STALL_MS) {
                 await this.sleep(1000);
                 status = await command({action: 'status'});
+                // The current video's live counts for the dashboard (not saved).
+                if (status) this.batch_live = {videoId: item.videoId, comments: status.comments || 0, replies: status.replies || 0, total: status.total || null};
                 if (progress() !== last) [last, lastChange] = [progress(), Date.now()];
             }
             if (status && status.state === 'running') {
@@ -636,7 +663,11 @@ Object.assign(zeeschuimer, {
             collected: handled.reduce((sum, item) => sum + (item.comments || 0) + (item.replies || 0), 0),
             expected: handled.reduce((sum, item) => sum + (item.total || 0), 0),
             done: count('done'), failed: count('failed'), skipped: count('skipped'), pending: count('pending') + (current ? 1 : 0),
-            current: current ? current.videoId : null, averageMs, waitUntil: batch.waitUntil, now: Date.now()};
+            current: current ? current.videoId : null, averageMs, waitUntil: batch.waitUntil, now: Date.now(),
+            // 'media' while the first pass saves the videos, then 'comments'.
+            phase: batch.mediaDone ? 'comments' : 'media',
+            media: batch.items.filter(item => item.mediaAt).length,
+            live: current && this.batch_live && this.batch_live.videoId === current.videoId ? this.batch_live : null};
     },
 
     // Every job for the dashboard, newest first.
