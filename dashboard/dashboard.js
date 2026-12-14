@@ -152,7 +152,9 @@ function cardElement(card) {
     element.querySelector('.open-tiktok').href = card.url;
     const image = element.querySelector('img');
     if (card.cover && image.dataset.cover !== card.cover) { image.dataset.cover = card.cover; image.src = card.cover; }
-    element.querySelector('.who span').textContent = `@${card.author || '?'}${card.postedAt ? ` · ${card.postedAt.slice(0, 10)}` : ''}`;
+    const author = el('a', 'profile', `@${card.author || '?'}`);
+    if (card.author) Object.assign(author, {href: `https://www.tiktok.com/@${encodeURIComponent(card.author)}`, target: '_blank', rel: 'noopener'});
+    element.querySelector('.who span').replaceChildren(author, card.postedAt ? ` · ${card.postedAt.slice(0, 10)}` : '');
     const desc = element.querySelector('.desc');
     desc.textContent = card.desc || card.id;
     desc.title = card.desc;

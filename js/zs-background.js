@@ -28,6 +28,10 @@ db.version(4).stores({
 db.version(5).stores({
     items: '++id, item_id, nav_index, source_platform, download_status, data._tt_type, data.aweme_id, [candidate_hashtag+item_id], [download_status+item_id]'
 });
+// 2.22: commenters' avatar thumbnails (100x100 JPEG, a few KB), one per
+// TikTok user id: TikTok's signed avatar links expire about a day after
+// capture, so the comment viewer shows the stored copy.
+db.version(6).stores({avatars: 'key'});
 
 // Deletes all but the newest row of each comment; returns how many went.
 async function dedupeComments(items) {
@@ -278,6 +282,7 @@ window.zeeschuimer = {
                 if (hashtag && item._tt_type !== 'comment') row.candidate_hashtag = hashtag;
                 if (existing) { row.id = existing.id; await db.items.update(row.id, row); }
                 else row.id = await db.items.add(row);
+                if (item._tt_type === 'comment') this.queue_avatar(item.user);
                 if (metadataOnly) continue;
                 // Downloads have a separate bounded queue and cannot block capture.
                 const previous = this.download_jobs.get(row.id) || Promise.resolve();
@@ -356,7 +361,42 @@ window.zeeschuimer = {
             db.items.where('item_id').equals(id).filter(row => row.source_platform === 'tiktok.com' && !isComment(row)).toArray()]);
         const video = latestById(videos)[0];
         const item = this.batch && this.batch.items.find(entry => entry.videoId === id);
-        return {video: video ? videoCard(video) : null, run: item ? {state: item.state, message: item.message || ''} : null, ...commentThreads(comments)};
+        // Comments captured before 2.22 get their avatars now, if TikTok's
+        // links still work.
+        for (const row of comments) this.queue_avatar(row.data.user);
+        const result = commentThreads(comments);
+        const uids = [...new Set(result.threads.flatMap(thread => [thread, ...thread.replies]).map(comment => comment.uid).filter(Boolean))];
+        const avatars = {};
+        (await db.avatars.bulkGet(uids)).forEach(row => { if (row) avatars[row.key] = row.blob; });
+        return {video: video ? videoCard(video) : null, run: item ? {state: item.state, message: item.message || ''} : null, avatars, ...result};
+    },
+
+    // Avatar thumbnails are fetched once per user and session, AVATAR_PARALLEL
+    // at a time, apart from the capture queue. A failed fetch is not retried
+    // until the next session. Only TikTok's CDN hosts are fetched.
+    AVATAR_PARALLEL: 2,
+    avatar_seen: new Set(),
+    avatar_queue: [],
+    avatar_active: 0,
+    queue_avatar(user) {
+        const uid = user && user.uid != null ? String(user.uid) : '';
+        const url = user ? displayUrl(user.avatar_thumb) : '';
+        if (!uid || this.avatar_seen.has(uid) || !/^https:\/\/[\w.-]+\.tiktokcdn(-eu|-us)?\.com\//.test(url)) return;
+        this.avatar_seen.add(uid);
+        this.avatar_queue.push({uid, url});
+        this.avatar_pump();
+    },
+    avatar_pump() {
+        while (this.avatar_active < this.AVATAR_PARALLEL && this.avatar_queue.length) {
+            this.avatar_active++;
+            this.avatar_fetch(this.avatar_queue.shift()).catch(() => {}).finally(() => { this.avatar_active--; this.avatar_pump(); });
+        }
+    },
+    async avatar_fetch({uid, url}) {
+        if (await db.avatars.get(uid)) return;
+        const response = await fetch(url, {credentials: 'omit', signal: AbortSignal.timeout(30000)});
+        const blob = await response.blob();
+        if (response.ok && /^image\//.test(blob.type) && blob.size < 200000) await db.avatars.put({key: uid, blob, fetchedAt: Date.now()});
     },
     // Live numbers for the dashboard's cards: comments stored (one row per
     // comment since 2.14; a count per video is an index count, ~ms), the
@@ -490,6 +530,8 @@ window.zeeschuimer = {
     clear_collection() {
         return this.enqueue(async () => {
             await db.items.clear();
+            await db.avatars.clear();
+            this.avatar_seen.clear();
             for (const prefix of ['finished-threads:', 'list-cursor:']) await db.settings.where('key').startsWith(prefix).delete();
         });
     },

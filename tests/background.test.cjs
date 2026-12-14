@@ -17,6 +17,7 @@ function harness(options={}) {
     function table(name) {
         const rows = tables[name] ? tables[name].rows : [];
         return {rows, async get(key) { return rows.find(r => r.key === key); },
+            async bulkGet(keys) { return keys.map(key => rows.find(r => r.key === key)); },
             async put(row) { if(options.failSettingsPut && name==='settings' && row.key==='capture-settings') throw new Error('write failed');
                 const i=rows.findIndex(r=>r.key===row.key); if(i<0) rows.push(row); else rows[i]=row; },
             async add(row) { const id=rows.length+1; rows.push({...row,id}); return id; },
@@ -47,11 +48,11 @@ function harness(options={}) {
                     async uniqueKeys() { return [...new Map(keys().map(k=>[JSON.stringify(k),k])).values()]; }}; }
         };
     }
-    class Dexie { static minKey=-Infinity; static maxKey=[[]]; constructor() { for(const name of ['items','nav','settings']) this[name]=tables[name]=table(name); }
+    class Dexie { static minKey=-Infinity; static maxKey=[[]]; constructor() { for(const name of ['items','nav','settings','avatars']) this[name]=tables[name]=table(name); }
         version(){return {stores(){return {upgrade(){}};}};} async transaction(...args){ return args.at(-1)(); } }
     let filter, beforeRequestListener, messageListener;
     const downloads=[], injected=[], texts={}, badge={}, opened=[];
-    const context={Dexie, console, navigator:{userAgent:'test'}, TextDecoder, URL,
+    const context={Dexie, console, navigator:{userAgent:'test'}, TextDecoder, URL, AbortSignal,
         tidalStorage:{async save(row){downloads.push(row);return {download_status:'complete',local_files:[]};},
             async saveText(filename,text){texts[filename]=text;return {status:options.saveTextStatus||'complete'};}},
         browser:{windows:{create:async details=>{opened.push(details.url);return {tabs:[{id:8}]};}},tabs:{get:async()=>({url:(typeof options.tabUrl==='function'?options.tabUrl():options.tabUrl)||'https://www.tiktok.com/'}),onRemoved:{addListener(){}},
@@ -601,4 +602,18 @@ test('a comment has one row: a later visit updates it, and old duplicates are re
     tables.items.rows.push(row(10,'c2',1),row(11,'c2',3),row(12,'c2',2),{id:13,item_id:'v',timestamp_collected:1,source_platform:'tiktok.com',data:{_tt_type:'video'}});
     assert.equal(await context.dedupeComments(tables.items),2);
     assert.deepEqual(tables.items.rows.map(row=>row.id).slice(1),[11,13]);
+});
+
+test('a commenter\'s avatar is stored once, only from TikTok\'s CDN, and reaches the viewer',async()=>{
+    const {zs,tables,context}=harness();await zs.ready;
+    const fetched=[];
+    context.fetch=async url=>{fetched.push(url);return {ok:true,blob:async()=>({type:'image/jpeg',size:3000})};};
+    const user=(uid,host='p16-sign.tiktokcdn-eu.com')=>({uid,unique_id:'u'+uid,avatar_thumb:{url_list:[`https://${host}/a.image?x`,`https://${host}/a.jpeg?x`]}});
+    zs.queue_avatar(user('1'));zs.queue_avatar(user('1'));zs.queue_avatar(user('2','evil.example'));zs.queue_avatar({uid:'3'});
+    tables.items.rows.push({id:1,item_id:'c1',source_platform:'tiktok.com',data:{_tt_type:'comment',cid:'c1',aweme_id:'700',user:user('1')}});
+    await new Promise(resolve=>setTimeout(resolve,10));
+    // The JPEG link (Firefox cannot show TikTok's HEIC ".image").
+    assert.deepEqual(fetched,['https://p16-sign.tiktokcdn-eu.com/a.jpeg?x']);
+    const data=await zs.video_comments('700');
+    assert.deepEqual([Object.keys(data.avatars),data.threads[0].uid,fetched.length],[['1'],'1',1]);
 });

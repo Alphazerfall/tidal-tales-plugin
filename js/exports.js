@@ -338,6 +338,7 @@ function commentThreads(items) {
         const c = toApifyComment(item);
         return {id: c.cid, text: c.text, time: c.createTime, likes: Number(c.diggCount) || 0,
             replyTotal: Number(c.replyCommentTotal) || 0, user: c.uniqueId, parent: c.repliesToId,
+            uid: c.uid, avatar: https(displayUrl(c.raw.user && c.raw.user.avatar_thumb)),
             likedByAuthor: Boolean(c.likedByAuthor), pinned: c.pinnedByAuthor,
             gif: c.sticker && https(c.sticker.animatedUrl || c.sticker.url),
             images: (Array.isArray(c.raw.image_list) ? c.raw.image_list : []).map(image => https(displayUrl(image && (image.crop_url || image.origin_url)))).filter(Boolean),

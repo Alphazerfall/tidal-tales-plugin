@@ -13,6 +13,8 @@ const day = seconds => seconds == null ? '' : `${isoMinute(seconds)} UTC`;
 const PAGE = 100;   // threads drawn at a time; a video can have 60,000 comments
 
 let threads = [];
+let avatars = {};          // TikTok user id → stored avatar Blob
+const avatarUrls = new Map();
 let shown = PAGE;
 let timeline = {unit: null, buckets: []};
 let timeRange = null;   // the timeline bucket the list is limited to: {from, to, label}
@@ -31,6 +33,32 @@ function element(tag, className, text) {
     return node;
 }
 
+// A TikTok profile link, or plain text for a missing name.
+function profileLink(user, className = '') {
+    if (!user) return element('strong', className, '@?');
+    const link = element('a', className, `@${user}`);
+    link.href = `https://www.tiktok.com/@${encodeURIComponent(user)}`;
+    link.target = '_blank';
+    link.rel = 'noopener';
+    return link;
+}
+
+// The stored avatar, else TikTok's link while it lasts, else the initial.
+function avatar(comment) {
+    const blob = comment.uid && avatars[comment.uid];
+    if (blob && !avatarUrls.has(comment.uid)) avatarUrls.set(comment.uid, URL.createObjectURL(blob));
+    const url = blob ? avatarUrls.get(comment.uid) : comment.avatar;
+    const initial = element('span', 'avatar', (comment.user || '?').slice(0, 1).toUpperCase());
+    initial.setAttribute('aria-hidden', 'true');
+    if (!url) return initial;
+    const image = element('img', 'avatar');
+    image.alt = '';
+    image.loading = 'lazy';
+    image.src = url;
+    image.addEventListener('error', () => image.replaceWith(initial));
+    return image;
+}
+
 function media(url, alt) {
     const image = element('img', 'media-image');
     image.loading = 'lazy';
@@ -44,15 +72,18 @@ function media(url, alt) {
 // marked as one.
 function commentElement(comment, nested = false) {
     const node = element('article', nested ? 'comment reply' : 'comment');
+    node.append(avatar(comment));
+    const body = element('div', 'comment-body');
     const flags = [comment.pinned && 'Pinned', comment.likedByAuthor && 'Liked by creator',
         !nested && comment.parent && 'Reply'].filter(Boolean);
     const by = element('p', 'by');
-    by.append(element('strong', '', `@${comment.user || '?'}`),
+    by.append(profileLink(comment.user, 'name'),
         ` · ${day(comment.time)} · ♥ ${full(comment.likes)}${flags.length ? ` · ${flags.join(' · ')}` : ''}`);
-    node.append(by);
-    if (comment.text) node.append(element('p', 'text', comment.text));
-    if (comment.gif) node.append(media(comment.gif, 'GIF'));
-    for (const url of comment.images) node.append(media(url, 'Photo'));
+    node.append(body);
+    body.append(by);
+    if (comment.text) body.append(element('p', 'text', comment.text));
+    if (comment.gif) body.append(media(comment.gif, 'GIF'));
+    for (const url of comment.images) body.append(media(url, 'Photo'));
     if (!nested && (comment.replies.length || comment.replyTotal)) {
         const details = element('details');
         details.append(element('summary', '', `${full(comment.replies.length)} ${comment.replies.length === 1 ? 'reply' : 'replies'} collected` +
@@ -63,7 +94,7 @@ function commentElement(comment, nested = false) {
                 details.append(...comment.replies.map(reply => commentElement(reply, true)));
             }
         });
-        node.append(details);
+        body.append(details);
     }
     return node;
 }
@@ -111,7 +142,8 @@ function renderVideo(video, stats, id, run) {
     loadVideo(id);
     $('run-note').textContent = run && run.message ? `Last collection run: ${run.message}` : '';
     $('run-note').hidden = !$('run-note').textContent;
-    $('video-who').textContent = video ? `@${video.author || '?'}${video.postedAt ? ` · ${video.postedAt.slice(0, 10)}` : ''}` : `Video ${id} (not captured itself)`;
+    if (video) $('video-who').replaceChildren(profileLink(video.author), video.postedAt ? ` · ${video.postedAt.slice(0, 10)}` : '');
+    else $('video-who').textContent = `Video ${id} (not captured itself)`;
     $('video-desc').textContent = video ? video.desc : '';
     document.title = `Comments · @${video && video.author || id}`;
     $('stats').replaceChildren(
@@ -287,6 +319,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         return;
     }
     threads = data.threads;
+    avatars = data.avatars || {};
     renderVideo(data.video, data.stats, id, data.run);
     timeline = commentTimeline(allComments().map(comment => comment.time));
     $('charts').hidden = !threads.length;
